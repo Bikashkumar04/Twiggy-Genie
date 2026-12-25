@@ -201,6 +201,35 @@ Vite proxies `/api` to `http://127.0.0.1:8000` in development. Set `TWIGGY_DEV_A
 
 `POST /api/genie/chat` returns a complete reply, conversation ID, tool trace, and token usage. The web app uses `POST /api/genie/chat/stream` for live tool activity, cart updates, and discovery replies. Keep proxy buffering disabled for this event-stream route.
 
+## Run the intent evaluations
+
+With a seeded API running and Groq configured, run the first 25 supplied intents from the repository root. Keep the three JSON files in `twiggy_genie_v1/` or use `--dataset-dir`. [Assignment dataset archive](https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip)
+
+```powershell
+.\.venv\Scripts\python.exe -m evals.run_intents --limit 25 --pace-seconds 10 --retry-wait 35 --input-usd-per-million 0.17 --output-usd-per-million 0.36 --report "$env:TEMP/twiggy-eval.json"
+```
+
+The runner issues a fresh token per intent, calls Genie’s JSON chat endpoint and its MCP tools, and checks the cart, preview, and any resulting order. It only approves orders for cases that expect a confirmation. `--case 1` reruns one intent. Latency includes within-case retries and excludes the pause between cases. Recommendation scoring requires a recognizable seeded dish name and uses the tool-returned dish IDs when available. Constraint violations reflect observable carts and orders. Prices in the command are USD per million tokens for `openai/gpt-oss-20b`. The estimate uses reported usage. [Groq pricing](https://console.groq.com/docs/models)
+
+### Measured results
+
+Both runs used cases 1–25, the v1 seed catalogue, and `openai/gpt-oss-20b` on Groq.
+
+| Metric | Baseline | After the checkout fixes |
+| --- | ---: | ---: |
+| Successful cases | 6 / 25 (24%) | 9 / 25 (36%) |
+| Observed constraint violations | 0 | 0 |
+| Mean tool calls per case | 0.64 | 0.44 |
+| Mean end-to-end latency | 8.46 s | 19.21 s |
+| Reported input / output tokens | 41,778 / 9,181 | 33,602 / 2,300 |
+| Estimated model cost | $0.010407 | $0.006540 |
+
+Groq returned HTTP 429 for cases 20–25 in the rerun after the model reached its request quota. Those six cases count as unsuccessful, and retries contribute to the higher mean latency. The rerun also grades named recommendations using dish IDs observed through MCP where available. Case 5 expects a second confirmation above ₹2,000 while its supplied profile caps the order at ₹400. Genie applies the saved profile cap.
+
+### Case 1 failure and fix
+
+The baseline searched with a ₹300 dish limit and selected a ₹272 dish. The commerce service correctly rejected the ₹302 total after delivery. After the fee and spice filters narrowed the search to one valid match, the model described a preview in text without creating a cart. Genie now reserves ₹30 for delivery in discovery and can add the single verified match for an explicit flexible order. The rerun presented a real ₹122 quote with a 27-minute ETA and placed the order after approval. The fixes are `42fb1a2` and `b73cf58`.
+
 ## Deploy the web app, API, and simulator
 
 The root `Dockerfile` builds React and bundles it with FastAPI. The same host serves the web app, `/api`, and `/mcp`. The same image runs the simulator with `python -m backend.app.simulator.worker`. Use an existing private PostgreSQL database through `DATABASE_URL` or the local `POSTGRES_*` variables.
