@@ -138,3 +138,11 @@ The unit tests require no database.
 With a bearer token, `GET /api/cart` shows the current cart. Send `POST /api/cart/items` with `dish_id` and optional `quantity` to add a dish. Use `operation: "set"` with `quantity` to replace its quantity, `operation: "remove"` to delete the line, or `operation: "replace"` with `replacement_dish_id` to swap it. A swap without `quantity` keeps the old quantity.
 
 The total includes a ₹30 delivery fee for a nonempty cart. The optional `max_total` field sets a cart budget in whole rupees. The profile budget still applies. The cart keeps its request budget until an edit supplies a new one or the cart is emptied. Failed edits leave the previous version and items intact.
+
+## Preview, place, and track an order
+
+Use the same bearer token and cart for each call.
+
+1. Call `POST /api/orders/preview` to see the full quote and get a `confirmation_id` valid for five minutes. An edit to the cart requires a new preview.
+2. After approving the quote, send `{"confirmation_id":"<id>"}` to `POST /api/orders`. For totals above ₹2,000, the first call returns `additional_confirmation_required` and a `challenge_id`. After approving a second time, send both IDs to the same endpoint. A successful order clears the cart.
+3. Use `GET /api/orders/{order_id}` to see the order and status history. Use `POST /api/orders/{order_id}/cancel` while the status is `PLACED` or `ACCEPTED`.
