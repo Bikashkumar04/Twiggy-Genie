@@ -2,11 +2,11 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
-from mcp import ClientSession
 from pydantic import BaseModel
 
 from backend.app.commerce.checkout import OrderPreview
 from backend.app.genie.graph import ToolEvent
+from backend.app.genie.mcp_client import GenieMcp
 
 ApprovalStage = Literal["preview", "high_value"]
 YES = {"yes", "yes please", "confirm", "confirm order", "place the order", "place order"}
@@ -38,7 +38,7 @@ def quote_message(pending: PendingApproval) -> str:
     return f"Your total is {amount}, including delivery.{arrival} Would you like me to place this order?"
 
 
-async def create_preview(client: ClientSession) -> tuple[PendingApproval | None, ToolEvent]:
+async def create_preview(client: GenieMcp) -> tuple[PendingApproval | None, ToolEvent]:
     result = await client.call_tool("preview_order", {})
     event = ToolEvent(name="preview_order", ok=not result.isError)
     if result.isError:
@@ -47,7 +47,7 @@ async def create_preview(client: ClientSession) -> tuple[PendingApproval | None,
 
 
 async def approve_preview(
-    client: ClientSession, pending: PendingApproval
+    client: GenieMcp, pending: PendingApproval
 ) -> tuple[str, PendingApproval | None, UUID | None, list[ToolEvent]]:
     if pending.preview.expires_at <= datetime.now(timezone.utc):
         return "That quote expired. Ask me to preview the order again.", None, None, []

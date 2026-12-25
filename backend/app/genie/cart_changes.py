@@ -1,11 +1,10 @@
 import re
 from dataclasses import dataclass
 
-from mcp import ClientSession
-
 from backend.app.commerce.cart import CartView
 from backend.app.commerce.catalogue import RestaurantMenu
 from backend.app.genie.graph import ToolEvent
+from backend.app.genie.mcp_client import GenieMcp
 
 MILD_SWAP = re.compile(
     r"(?:please )?(?:swap|replace) (.+?) (?:for|with) something less spicy(?: from the same restaurant)?[.!]?",
@@ -20,7 +19,7 @@ class CartChange:
     cart: CartView | None = None
 
 
-async def try_milder_swap(client: ClientSession, message: str) -> CartChange | None:
+async def try_milder_swap(client: GenieMcp, message: str) -> CartChange | None:
     match = MILD_SWAP.fullmatch(message)
     if match is None:
         return None

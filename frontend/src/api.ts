@@ -66,6 +66,12 @@ export interface Order {
 
 const apiBase = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
 
+function apiError(result: { detail?: string | { message?: string } | { msg?: string }[] }, status: number): Error {
+  const detail = result.detail
+  const message = typeof detail === 'string' ? detail : Array.isArray(detail) ? detail[0]?.msg : detail?.message
+  return new Error(message ?? `Request failed (${status})`)
+}
+
 export async function api<T>(path: string, token?: string, method = 'GET', data?: unknown): Promise<T> {
   const headers: Record<string, string> = {}
   if (token) headers.Authorization = `Bearer ${token}`
@@ -76,10 +82,47 @@ export async function api<T>(path: string, token?: string, method = 'GET', data?
     body: data === undefined ? undefined : JSON.stringify(data),
   })
   const result = await response.json()
-  if (!response.ok) {
-    const detail = result.detail
-    const message = typeof detail === 'string' ? detail : detail?.message ?? detail?.[0]?.msg
-    throw new Error(message ?? `Request failed (${response.status})`)
-  }
+  if (!response.ok) throw apiError(result, response.status)
   return result as T
+}
+
+type ChatEvent =
+  | { type: 'tool_started'; data: { name: string } }
+  | { type: 'tool'; data: ToolEvent }
+  | { type: 'cart'; data: Cart }
+  | { type: 'delta'; data: { text: string } }
+
+export async function streamChat(token: string, input: ChatInput, onEvent: (event: ChatEvent) => void): Promise<GenieReply> {
+  const response = await fetch(`${apiBase}/api/genie/chat/stream`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify(input),
+  })
+  if (!response.ok) throw apiError(await response.json(), response.status)
+  if (!response.body) throw new Error('The chat stream is unavailable.')
+
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let remainder = ''
+  try {
+    while (true) {
+      const next = await reader.read()
+      if (next.done) break
+      const frames = (remainder + next.value).split('\n\n')
+      remainder = frames.pop() ?? ''
+      for (const frame of frames) {
+        const lines = frame.split('\n')
+        const event = lines.find((line) => line.startsWith('event: '))?.slice(7)
+        const body = lines.find((line) => line.startsWith('data: '))?.slice(6)
+        if (!event || body === undefined) continue
+        const data = JSON.parse(body)
+        if (event === 'done') return data as GenieReply
+        if (event === 'error') throw new Error(data.message)
+        onEvent({ type: event, data } as ChatEvent)
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+  throw new Error('The chat stream ended before Genie finished.')
 }

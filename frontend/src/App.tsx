@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { api } from './api'
-import type { ApprovalStage, Cart, ChatInput, Diet, GenieReply, Order, Preview, Profile, ToolEvent } from './api'
+import { api, streamChat } from './api'
+import type { ApprovalStage, Cart, ChatInput, Diet, Order, Preview, Profile, ToolEvent } from './api'
 
 const tokenKey = 'twiggy.session'
 const suggestions = ['Spicy vegetarian food under ₹300', 'A Jain dinner for two', 'Find something ready in 30 minutes']
@@ -129,6 +129,9 @@ export function App() {
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [liveText, setLiveText] = useState('')
+  const [liveTools, setLiveTools] = useState<ToolEvent[]>([])
+  const [runningTool, setRunningTool] = useState<string>()
   const history = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -140,7 +143,7 @@ export function App() {
     return () => { active = false }
   }, [token])
 
-  useEffect(() => { history.current?.scrollTo(0, history.current.scrollHeight) }, [messages, busy])
+  useEffect(() => { history.current?.scrollTo(0, history.current.scrollHeight) }, [messages, busy, liveText, liveTools])
 
   function signIn(value: string) {
     sessionStorage.setItem(tokenKey, value)
@@ -167,10 +170,16 @@ export function App() {
     setDraft('')
     setError('')
     setBusy(true)
+    setLiveText(''); setLiveTools([]); setRunningTool(undefined)
     setMessages((current) => [...current, { role: 'user', text }])
     try {
       const input: ChatInput = { message: text, conversation_id: conversation, ...approval }
-      const reply = await api<GenieReply>('/genie/chat', token, 'POST', input)
+      const reply = await streamChat(token, input, (event) => {
+        if (event.type === 'delta') setLiveText((text) => text + event.data.text)
+        if (event.type === 'tool_started') setRunningTool(event.data.name)
+        if (event.type === 'tool') { setRunningTool(undefined); setLiveTools((tools) => [...tools, event.data]) }
+        if (event.type === 'cart') setCart(event.data)
+      })
       setConversation(reply.conversation_id)
       setMessages((current) => [...current, { role: 'genie', text: reply.message, tools: reply.tools }])
       setPreview(reply.preview)
@@ -184,6 +193,7 @@ export function App() {
       setDraft(text)
     } finally {
       setBusy(false)
+      setLiveText(''); setLiveTools([]); setRunningTool(undefined)
     }
   }
 
@@ -212,7 +222,13 @@ export function App() {
                 {message.tools?.map((tool, toolIndex) => <span className={tool.ok ? '' : 'tool-error'} key={toolIndex}>{toolLabels[tool.name] ?? readable(tool.name)}{tool.ok ? '' : ' · unsuccessful'}</span>)}
               </div>}
             </article>)}
-            {busy && <p className="thinking">Genie is working…</p>}
+            {busy && <article className="message genie">
+              <span className="speaker">Genie</span>
+              <p>{liveText || (runningTool ? `Using ${readable(runningTool)}…` : 'Working on your request…')}</p>
+              {liveTools.length > 0 && <div className="tool-trace">
+                {liveTools.map((tool, index) => <span className={tool.ok ? '' : 'tool-error'} key={index}>{toolLabels[tool.name] ?? readable(tool.name)}{tool.ok ? '' : ' · unsuccessful'}</span>)}
+              </div>}
+            </article>}
           </div>
           <div className="composer-area">
             {error && <p className="error" role="alert">{error}</p>}

@@ -198,3 +198,5 @@ npm run dev
 Open the URL printed by Vite. Create an account, set delivery preferences, and try asking for a dish. The cart preview shows the full total. Select **Confirm** or say “yes” to place the displayed quote. For a high-value order, select **Confirm again** or type “confirm high-value order.”
 
 Vite proxies `/api` to `http://127.0.0.1:8000` in development. Set `TWIGGY_DEV_API_URL` to override the proxy target. Build the frontend with `npm run build`. In production, serve the web app and proxy `/api` to FastAPI on the same origin.
+
+`POST /api/genie/chat` returns a complete reply, conversation ID, tool trace, and token usage. The web app uses `POST /api/genie/chat/stream` for live tool activity, cart updates, and discovery replies. Keep proxy buffering disabled for this event-stream route.
