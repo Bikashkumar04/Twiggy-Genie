@@ -30,6 +30,18 @@ With PostgreSQL running, apply the current schema from the repository root.
 .\.venv\Scripts\python.exe -m alembic upgrade head
 ```
 
+## Seed the local catalogue
+
+Place `restaurants.json` and `dishes.json` from the supplied dataset in `twiggy_genie_v1/`, or pass their directory with `--dataset-dir`.
+
+Apply the migrations first, then run the importer from the repository root.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.import_catalogue
+```
+
+The v1 files import 120 restaurants and 3,000 dishes. Running the command again updates rows by their source IDs. The importer preserves the `is_open` flags and allergen lists, stores prices in paise, and accepts spice level `0` because it appears in the v1 files.
+
 ## Start the backend
 
 ```powershell
