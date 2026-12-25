@@ -179,3 +179,11 @@ class OrderStatusEvent(Base):
     )
     status: Mapped[str] = mapped_column(String(20), primary_key=True)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("user_profiles.user_id", ondelete="CASCADE"))
+    turns: Mapped[list[list[dict]]] = mapped_column(JSONB, default=list)
