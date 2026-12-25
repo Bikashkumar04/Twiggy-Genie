@@ -200,3 +200,13 @@ Open the URL printed by Vite. Create an account, set delivery preferences, and t
 Vite proxies `/api` to `http://127.0.0.1:8000` in development. Set `TWIGGY_DEV_API_URL` to override the proxy target. Build the frontend with `npm run build`. In production, serve the web app and proxy `/api` to FastAPI on the same origin.
 
 `POST /api/genie/chat` returns a complete reply, conversation ID, tool trace, and token usage. The web app uses `POST /api/genie/chat/stream` for live tool activity, cart updates, and discovery replies. Keep proxy buffering disabled for this event-stream route.
+
+## Deploy the web app, API, and simulator
+
+The root `Dockerfile` builds React and bundles it with FastAPI. The same host serves the web app, `/api`, and `/mcp`. The same image runs the simulator with `python -m backend.app.simulator.worker`. Use an existing private PostgreSQL database through `DATABASE_URL` or the local `POSTGRES_*` variables.
+
+The [Render Blueprint](render.yaml) provisions a Docker web service, a background worker, and private PostgreSQL in Singapore. It uses paid compute plans. In Render, create a Blueprint from the repository and supply `GROQ_API_KEY` in the web service's environment. Render generates `AUTH_SECRET`, shares the internal database connection with both services, and adds its assigned hostname to the MCP allowlist. Add a custom domain to `MCP_ALLOWED_HOSTS` if you use one. [Render Blueprint reference](https://render.com/docs/blueprint-spec)
+
+Before the web service starts, `python -m scripts.seed_deployment` downloads the supplied v1 archive, verifies its checksum, applies migrations, and imports the restaurants and dishes. The simulator waits for the order schema during the initial rollout.
+
+After deployment, verify `/health`, sign up and place a test order in the hosted UI, and watch the status advance. Use the deployed base URL for the [MCP Inspector steps](#connect-an-mcp-client) and the evaluation runner.

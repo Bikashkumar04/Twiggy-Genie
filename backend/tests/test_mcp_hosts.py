@@ -16,6 +16,7 @@ class MCPHostTests(TestCase):
             "POSTGRES_USER": "twiggy",
             "POSTGRES_PASSWORD": "test-only",
             "MCP_ALLOWED_HOSTS": "twiggy.example.com",
+            "RENDER_EXTERNAL_HOSTNAME": "twiggy.onrender.com",
             "MCP_ALLOWED_ORIGINS": "",
         }
         with patch.dict("os.environ", settings), patch(
@@ -36,7 +37,9 @@ class MCPHostTests(TestCase):
                     "clientInfo": {"name": "test", "version": "1"},
                 },
             }
-            for host in ("127.0.0.1:8000", "localhost:8000", "[::1]:8000", "twiggy.example.com"):
+            for host in (
+                "127.0.0.1:8000", "localhost:8000", "[::1]:8000", "twiggy.example.com", "twiggy.onrender.com"
+            ):
                 with self.subTest(host=host):
                     response = client.post("/mcp", json=initialize, headers=headers | {"Host": host})
                     self.assertEqual(response.status_code, 200)

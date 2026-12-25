@@ -4,6 +4,7 @@ import logging
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.routing import Route
@@ -76,3 +77,8 @@ def health(request: Request) -> dict[str, str]:
         raise HTTPException(status_code=503, detail="Database unavailable") from error
 
     return {"status": "ok"}
+
+
+static_dir = GenieSettings().genie_static_dir
+if static_dir is not None:
+    app.mount("/", StaticFiles(directory=static_dir, html=True), name="genie-web")

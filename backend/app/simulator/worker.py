@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from time import sleep
 
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from backend.app.commerce.orders import OrderStatus, record_status
@@ -53,10 +53,16 @@ def main() -> None:
             try:
                 with Session(engine) as session, session.begin():
                     count = advance_due_orders(session, datetime.now(timezone.utc))
-            except OperationalError:
+            except (OperationalError, ProgrammingError) as error:
+                if isinstance(error, ProgrammingError):
+                    if getattr(error.orig, "sqlstate", None) != "42P01":
+                        raise
+                    message = "The order schema is not ready. Apply database migrations."
+                else:
+                    message = "Could not reach PostgreSQL. Check that the database is running."
                 if args.once:
-                    parser.exit(1, "Could not reach PostgreSQL. Check that the database is running.\n")
-                logger.warning("Could not reach PostgreSQL. Retrying in five seconds.")
+                    parser.exit(1, message + "\n")
+                logger.warning("%s Retrying in five seconds.", message)
                 sleep(5)
                 continue
 

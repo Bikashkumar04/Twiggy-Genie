@@ -41,6 +41,8 @@ class PlaceOrderResult(BaseModel):
 
 def create_mcp_server(settings: Settings) -> FastMCP:
     configured_hosts = [host.strip() for host in settings.mcp_allowed_hosts.split(",") if host.strip()]
+    if settings.render_external_hostname:
+        configured_hosts.append(settings.render_external_hostname)
     server = FastMCP(
         "Twiggy Commerce",
         stateless_http=True,
