@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from backend.app.commerce.cart import CartView
 from backend.app.commerce.checkout import OrderPreview
+from backend.app.genie.discovery import apply_user_constraints, catalogue_dish_ids
 from backend.app.genie.mcp_client import GenieMcp
 
 MAX_TOOL_ROUNDS = 5
@@ -32,6 +33,11 @@ the new replacement_dish_id. Look up a replacement in the same menu and use its 
 When the user gives a dish ID and explicitly asks to add it, call add_to_cart directly
 with that exact ID. The tool verifies that the dish exists and fits the profile.
 For a total budget in the user's request, pass max_total to add_to_cart.
+The delivery fee is ₹30 per cart. For multiple portions under a total budget, divide the
+remaining food budget after delivery by the quantity when searching for a dish. Treat
+'spicy' as spice level 3 or higher unless the user asks for milder food.
+Treat a specific dish 'for two' as a request to add two servings and show a preview.
+If a request conflicts with an allergy or diet, explain the conflict and offer a verified option.
 """
 
 
@@ -54,6 +60,7 @@ class GenieReply(BaseModel):
     preview: OrderPreview | None = None
     approval_stage: Literal["preview", "high_value"] | None = None
     order_id: UUID | None = None
+    catalogue_dish_ids: list[str] = Field(default_factory=list)
 
 
 class TurnState(TypedDict):
@@ -64,6 +71,7 @@ class TurnState(TypedDict):
     input_tokens: int
     output_tokens: int
     cart: CartView | None
+    catalogue_dish_ids: list[str]
 
 
 async def run_turn(
@@ -73,6 +81,7 @@ async def run_turn(
     messages: list[dict],
     allowed_tools: set[str],
 ) -> TurnState:
+    user_message = messages[-1]["content"]
     tools = [
         {
             "type": "function",
@@ -85,9 +94,11 @@ async def run_turn(
 
     async def plan(state: TurnState) -> dict:
         options = {"tools": tools, "parallel_tool_calls": False} if state["rounds"] < MAX_TOOL_ROUNDS else {}
+        if model.startswith("openai/gpt-oss-"):
+            options["reasoning_effort"] = "low"
         try:
             response = await groq.chat.completions.create(
-                model=model, messages=state["messages"], max_completion_tokens=700, **options
+                model=model, messages=state["messages"], max_completion_tokens=1000, **options
             )
         except APIError:
             if state["cart"] is not None:
@@ -106,6 +117,7 @@ async def run_turn(
         messages = list(state["messages"])
         events = list(state["events"])
         cart = state["cart"]
+        known_dishes = set(state["catalogue_dish_ids"])
         for call in messages[-1]["tool_calls"]:
             name = call["function"]["name"]
             try:
@@ -115,6 +127,7 @@ async def run_turn(
             if name not in tool_names or not isinstance(arguments, dict):
                 payload, ok = {"error": "Tool unavailable or invalid arguments"}, False
             else:
+                apply_user_constraints(name, arguments, user_message)
                 if name == "search_restaurants" and isinstance(arguments.get("limit", 6), int):
                     arguments["limit"] = min(arguments.get("limit", 6), 6)
                 result = await mcp.call_tool(name, arguments)
@@ -124,9 +137,14 @@ async def run_turn(
                 )}
                 if ok and name in {"view_cart", "add_to_cart"}:
                     cart = CartView.model_validate(payload)
+                if ok:
+                    known_dishes.update(catalogue_dish_ids(name, payload))
             events.append(ToolEvent(name=name, ok=ok))
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(payload)})
-        return {"messages": messages, "events": events, "rounds": state["rounds"] + 1, "cart": cart}
+        return {
+            "messages": messages, "events": events, "rounds": state["rounds"] + 1,
+            "cart": cart, "catalogue_dish_ids": sorted(known_dishes),
+        }
 
     def next_step(state: TurnState) -> str:
         if not state["messages"][-1].get("tool_calls"):
@@ -141,5 +159,5 @@ async def run_turn(
     graph.add_edge("tools", "plan")
     return await graph.compile().ainvoke({
         "messages": messages, "events": [], "rounds": 0, "reply": "", "input_tokens": 0, "output_tokens": 0,
-        "cart": None,
+        "cart": None, "catalogue_dish_ids": [],
     })

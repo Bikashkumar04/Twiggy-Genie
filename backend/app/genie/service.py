@@ -45,7 +45,11 @@ async def run_model_turn(
 
     if settings.groq_api_key is None or not settings.groq_api_key.get_secret_value():
         raise CommerceError("groq_not_configured", "Genie needs a Groq API key", 503)
-    preferences = f"City: {profile.city}. Diet: {profile.diet}. Default budget: ₹{profile.budget_paise // 100}."
+    allergens = ", ".join(profile.allergens) or "none listed"
+    preferences = (
+        f"City: {profile.city}. Diet: {profile.diet}. Allergens: {allergens}. "
+        f"Default budget including delivery: ₹{profile.budget_paise // 100}."
+    )
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT + "\n" + preferences},
         *conversation_context(conversation),
@@ -54,6 +58,7 @@ async def run_model_turn(
         result = await run_turn(groq, settings.groq_model, client, [*messages, entry], CHAT_TOOLS)
         reply.message = result["reply"] or "Could you narrow down what you’d like?"
         reply.tools, reply.cart = result["events"], result["cart"]
+        reply.catalogue_dish_ids = result["catalogue_dish_ids"]
         reply.usage = Usage(input_tokens=result["input_tokens"], output_tokens=result["output_tokens"])
         if emit and any(event.ok for event in reply.tools) and not any(
             event.name == "add_to_cart" and event.ok for event in reply.tools
