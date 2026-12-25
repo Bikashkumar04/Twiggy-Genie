@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
@@ -6,12 +6,12 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend.app.commerce import catalogue
+from backend.app.commerce import cart, catalogue, checkout
 from backend.app.commerce.errors import CommerceError
 from backend.app.config import Settings
 from backend.app.mcp.tools import run_commerce
 from backend.app.models import UserProfile
-from backend.app.profiles import Diet
+from backend.app.profiles import Budget, Diet
 
 NonnegativeInt = Annotated[int, Field(ge=0)]
 SpiceLevel = Annotated[int, Field(ge=0, le=5)]
@@ -78,5 +78,35 @@ def create_mcp_server(settings: Settings) -> FastMCP:
             return menu
 
         return await run_commerce(ctx, read_menu)
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=True))
+    async def add_to_cart(
+        ctx: Context,
+        dish_id: DishOrRestaurantId,
+        quantity: Annotated[int, Field(strict=True, ge=1, le=cart.MAX_QUANTITY)] | None = None,
+        operation: Literal["add", "set", "remove", "replace"] = "add",
+        replacement_dish_id: DishOrRestaurantId | None = None,
+        max_total: Budget | None = None,
+    ) -> cart.CartView:
+        """Edit your cart. Use max_total in rupees, including delivery. A swap uses replacement_dish_id."""
+        edit = cart.CartEdit(
+            dish_id=dish_id, operation=operation, quantity=quantity,
+            replacement_dish_id=replacement_dish_id, max_total=max_total,
+        )
+        return await run_commerce(
+            ctx, lambda session, profile: cart.edit_cart(session, profile.user_id, edit), write=True
+        )
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    async def view_cart(ctx: Context) -> cart.CartView:
+        """Read your cart, totals in paise, current version, and ETA."""
+        return await run_commerce(ctx, cart.view_cart)
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=False))
+    async def preview_order(ctx: Context) -> checkout.OrderPreview:
+        """Quote your cart and issue a five-minute confirmation ID. Show the quote before asking for approval."""
+        return await run_commerce(
+            ctx, lambda session, profile: checkout.preview_order(session, profile.user_id), write=True
+        )
 
     return server
