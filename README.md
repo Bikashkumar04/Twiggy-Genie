@@ -156,3 +156,29 @@ Apply migrations, then start the simulator from the repository root in a second 
 ```
 
 The simulator advances `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` in about 51 seconds using compressed demo timings. The quoted ETA still uses the catalogue's prep and travel estimates. Deadlines are saved in PostgreSQL so the simulator resumes after a restart. Add `--once` to process one batch and exit.
+
+## Connect an MCP client
+
+With the backend running and the database seeded, point a Streamable HTTP client at `http://127.0.0.1:8000/mcp`. Create a bearer token with the [test token request](#get-a-test-bearer-token) above. Use the same token throughout an order so all calls share the same cart. To try it in [MCP Inspector](https://github.com/modelcontextprotocol/inspector), run these commands in PowerShell after setting `$testUser`.
+
+```powershell
+$mcpUrl = 'http://127.0.0.1:8000/mcp'
+$mcpAuth = "Authorization: Bearer $($testUser.token)"
+npx --yes @modelcontextprotocol/inspector@2.13.0 --cli $mcpUrl --transport http --method tools/list --header $mcpAuth
+npx --yes @modelcontextprotocol/inspector@2.13.0 --cli $mcpUrl --transport http --method tools/call --tool-name get_menu --tool-arg restaurant_id=R001 --header $mcpAuth
+```
+
+| Tool | Input and result |
+| --- | --- |
+| `search_restaurants` | Optional search filters. Returns `restaurants` with one matching dish per result. |
+| `get_menu` | `restaurant_id` and optional menu filters. Returns `restaurant` and `dishes`. |
+| `add_to_cart` | `dish_id` with optional `quantity`, `operation`, `replacement_dish_id`, and `max_total`. Returns the updated cart. |
+| `view_cart` | No arguments. Returns the cart, version, totals, and ETA. |
+| `preview_order` | No arguments. Returns `cart`, `confirmation_id`, `expires_at`, and `additional_confirmation_required`. |
+| `place_order` | `confirmation_id` and, when required, `challenge_id`. Returns `status: "PLACED"` and an `order_id`, or `status: "additional_confirmation_required"` and a `challenge_id`. Obtain the user's additional approval before submitting that challenge. |
+| `track_order` | `order_id`. Returns the order lines, status, and history. |
+| `cancel_order` | `order_id`. Returns the updated order and history. |
+
+Tool prices and totals use paise. Inputs such as `max_price` and `max_total` use whole rupees. Commerce failures are MCP tool errors with a code and message, such as `budget_exceeded` or `confirmation_stale`. Missing and invalid bearer credentials return HTTP 401.
+
+For a remote deployment, use HTTPS and set `MCP_ALLOWED_HOSTS` to the hostname received by the backend. It accepts comma-separated hosts. If a browser connects directly with an `Origin` header, list its exact trusted origins in `MCP_ALLOWED_ORIGINS`, also comma-separated. Loopback hosts are enabled by default for local clients.

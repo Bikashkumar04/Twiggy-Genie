@@ -1,12 +1,14 @@
+from datetime import datetime
 from typing import Annotated, Literal
+from uuid import UUID
 
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from backend.app.commerce import cart, catalogue, checkout
+from backend.app.commerce import cart, catalogue, checkout, orders
 from backend.app.commerce.errors import CommerceError
 from backend.app.config import Settings
 from backend.app.mcp.tools import run_commerce
@@ -20,6 +22,20 @@ DishOrRestaurantId = Annotated[str, Field(min_length=1, max_length=20)]
 
 class SearchResults(BaseModel):
     restaurants: list[catalogue.RestaurantMatch]
+
+
+class PlaceOrderResult(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    status: Literal["PLACED", "additional_confirmation_required"]
+    total_paise: int
+    order_id: UUID | None = None
+    restaurant_id: str | None = None
+    eta_minutes: int | None = None
+    placed_at: datetime | None = None
+    confirmation_id: UUID | None = None
+    challenge_id: UUID | None = None
+    expires_at: datetime | None = None
 
 
 def create_mcp_server(settings: Settings) -> FastMCP:
@@ -107,6 +123,31 @@ def create_mcp_server(settings: Settings) -> FastMCP:
         """Quote your cart and issue a five-minute confirmation ID. Show the quote before asking for approval."""
         return await run_commerce(
             ctx, lambda session, profile: checkout.preview_order(session, profile.user_id), write=True
+        )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=True))
+    async def place_order(
+        ctx: Context, confirmation_id: UUID, challenge_id: UUID | None = None
+    ) -> PlaceOrderResult:
+        """Place an approved preview. If a challenge is returned, ask for a second approval before submitting it."""
+        data = checkout.PlaceOrder(confirmation_id=confirmation_id, challenge_id=challenge_id)
+        result = await run_commerce(
+            ctx, lambda session, profile: checkout.place_order(session, profile.user_id, data), write=True
+        )
+        return PlaceOrderResult.model_validate(result)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    async def track_order(ctx: Context, order_id: UUID) -> orders.OrderView:
+        """Read the status and timeline for one of your orders."""
+        return await run_commerce(
+            ctx, lambda session, profile: orders.track_order(session, profile.user_id, order_id)
+        )
+
+    @server.tool(annotations=ToolAnnotations(destructiveHint=True, idempotentHint=True))
+    async def cancel_order(ctx: Context, order_id: UUID) -> orders.OrderView:
+        """Cancel one of your orders while its status is PLACED or ACCEPTED."""
+        return await run_commerce(
+            ctx, lambda session, profile: orders.cancel_order(session, profile.user_id, order_id), write=True
         )
 
     return server
