@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from backend.app.commerce.cart import CartView
 from backend.app.commerce.checkout import OrderPreview
 from backend.app.genie.discovery import apply_user_constraints, catalogue_dish_ids
+from backend.app.genie.groq_errors import is_tool_call_failure
 from backend.app.genie.mcp_client import GenieMcp
 
 MAX_TOOL_ROUNDS = 5
@@ -97,10 +98,16 @@ async def run_turn(
         options = {"tools": tools, "parallel_tool_calls": False} if state["rounds"] < MAX_TOOL_ROUNDS else {}
         if model.startswith("openai/gpt-oss-"):
             options["reasoning_effort"] = "low"
+        request = {
+            "model": model, "messages": state["messages"], "max_completion_tokens": 1000, **options,
+        }
         try:
-            response = await groq.chat.completions.create(
-                model=model, messages=state["messages"], max_completion_tokens=1000, **options
-            )
+            try:
+                response = await groq.chat.completions.create(**request)
+            except APIError as error:
+                if not options.get("tools") or not is_tool_call_failure(error):
+                    raise
+                response = await groq.chat.completions.create(**request, temperature=0.2)
         except APIError:
             if state["cart"] is not None:
                 return {"reply": "Here is your current cart."}

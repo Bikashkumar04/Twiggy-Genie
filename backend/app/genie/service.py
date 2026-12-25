@@ -1,8 +1,9 @@
 import logging
+import re
 from typing import Annotated, Self
 from uuid import UUID
 
-from groq import APIError, AsyncGroq, RateLimitError
+from groq import APIError, APIStatusError, AsyncGroq, BadRequestError, RateLimitError
 from pydantic import BaseModel, StringConstraints, model_validator
 from sqlalchemy.orm import Session
 
@@ -17,6 +18,7 @@ from backend.app.genie.cart_changes import try_milder_swap
 from backend.app.genie.conversations import conversation_context, lock_conversation, save_turn
 from backend.app.genie.discovery import UNVERIFIED_CART_CLAIM, apply_user_constraints, single_order_choice
 from backend.app.genie.graph import CHAT_TOOLS, SYSTEM_PROMPT, GenieReply, ToolEvent, Usage, run_turn
+from backend.app.genie.groq_errors import is_tool_call_failure, provider_error_body
 from backend.app.genie.mcp_client import Emit, GenieMcp, connect_mcp
 from backend.app.models import Conversation, UserProfile
 
@@ -172,17 +174,32 @@ async def chat_turn(
         async with connect_mcp(settings.genie_mcp_url, token, emit) as client:
             entries, pending = await handle_turn(client, settings, profile, conversation, data, reply, emit)
     except (APIError, ExceptionGroup) as error:
-        rate_limited = isinstance(error, RateLimitError)
+        provider_error = error
         if isinstance(error, ExceptionGroup):
-            rate_limited = error.subgroup(RateLimitError) is not None
             commerce_errors, _ = error.split(CommerceError)
             if commerce_errors:
                 failure = commerce_errors.exceptions[0]
                 while isinstance(failure, ExceptionGroup):
                     failure = failure.exceptions[0]
                 raise failure from None
-        if rate_limited:
+            provider_error = error.subgroup(APIError)
+            while isinstance(provider_error, ExceptionGroup):
+                provider_error = provider_error.exceptions[0]
+        if isinstance(provider_error, RateLimitError):
             raise CommerceError("groq_rate_limited", "Genie is busy. Please try again in a moment", 429) from None
+        if isinstance(provider_error, APIStatusError):
+            code = provider_error_body(provider_error).get("code")
+            safe_code = code if isinstance(code, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", code) else "unknown"
+            logger.warning("Groq rejected the Genie request (HTTP %s, code=%s)", provider_error.status_code, safe_code)
+            if isinstance(provider_error, BadRequestError):
+                if is_tool_call_failure(provider_error):
+                    raise CommerceError(
+                        "groq_tool_call_failed", "Genie couldn't form a valid catalogue request. Try rephrasing.", 502
+                    ) from None
+                raise CommerceError(
+                    "groq_request_rejected", "Groq rejected Genie's request. Check the configured Groq model.", 502
+                ) from None
+            raise CommerceError("genie_unavailable", "Genie could not complete the request", 502) from None
         logger.warning("Genie request failed (%s)", type(error).__name__)
         raise CommerceError("genie_unavailable", "Genie could not complete the request", 502) from None
 
