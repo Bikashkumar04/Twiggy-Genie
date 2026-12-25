@@ -187,3 +187,4 @@ class Conversation(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("user_profiles.user_id", ondelete="CASCADE"))
     turns: Mapped[list[list[dict]]] = mapped_column(JSONB, default=list)
+    pending_approval: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))

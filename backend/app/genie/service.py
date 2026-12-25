@@ -1,0 +1,137 @@
+import logging
+from typing import Annotated, Self
+from uuid import UUID
+
+from groq import APIError, AsyncGroq
+from mcp import ClientSession
+from pydantic import BaseModel, StringConstraints, model_validator
+from sqlalchemy.orm import Session
+
+from backend.app.commerce.errors import CommerceError
+from backend.app.config import GenieSettings
+from backend.app.genie.approval import (
+    HIGH_VALUE_YES, NO, PREVIEW, UNSURE, YES, ApprovalStage, PendingApproval,
+    approve_preview, create_preview, normalized_choice, quote_message,
+)
+from backend.app.genie.cart_changes import try_milder_swap
+from backend.app.genie.conversations import conversation_context, lock_conversation, save_turn
+from backend.app.genie.graph import CHAT_TOOLS, SYSTEM_PROMPT, GenieReply, Usage, run_turn
+from backend.app.genie.mcp_client import connect_mcp
+from backend.app.models import Conversation, UserProfile
+
+logger = logging.getLogger(__name__)
+
+
+class ChatRequest(BaseModel):
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    conversation_id: UUID | None = None
+    confirmation_id: UUID | None = None
+    approval_stage: ApprovalStage | None = None
+
+    @model_validator(mode="after")
+    def validate_button(self) -> Self:
+        if (self.confirmation_id is None) != (self.approval_stage is None):
+            raise ValueError("Supply both confirmation_id and approval_stage for a confirmation button")
+        return self
+
+
+async def run_model_turn(
+    client: ClientSession, settings: GenieSettings, profile: UserProfile,
+    conversation: Conversation, entry: dict, reply: GenieReply,
+) -> list[dict]:
+    change = await try_milder_swap(client, entry["content"])
+    if change is not None:
+        reply.message, reply.tools, reply.cart = change.reply, change.events, change.cart
+        return [entry]
+
+    if settings.groq_api_key is None or not settings.groq_api_key.get_secret_value():
+        raise CommerceError("groq_not_configured", "Genie needs a Groq API key", 503)
+    preferences = f"City: {profile.city}. Diet: {profile.diet}. Default budget: ₹{profile.budget_paise // 100}."
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT + "\n" + preferences},
+        *conversation_context(conversation),
+    ]
+    async with AsyncGroq(api_key=settings.groq_api_key.get_secret_value(), timeout=20, max_retries=0) as groq:
+        result = await run_turn(groq, settings.groq_model, client, [*messages, entry], CHAT_TOOLS)
+
+    reply.message = result["reply"] or "Could you narrow down what you’d like?"
+    reply.tools, reply.cart = result["events"], result["cart"]
+    reply.usage = Usage(input_tokens=result["input_tokens"], output_tokens=result["output_tokens"])
+    entries = result["messages"][len(messages):]
+    if entries[-1]["role"] == "assistant":
+        entries.pop()
+    return entries
+
+
+async def handle_turn(
+    client: ClientSession, settings: GenieSettings, profile: UserProfile,
+    conversation: Conversation, data: ChatRequest, reply: GenieReply,
+) -> tuple[list[dict], PendingApproval | None]:
+    pending = PendingApproval.model_validate(conversation.pending_approval) if conversation.pending_approval else None
+    choice = normalized_choice(data.message)
+    entry = {"role": "user", "content": data.message}
+    if data.confirmation_id is not None and (
+        pending is None or data.confirmation_id != pending.preview.confirmation_id or data.approval_stage != pending.stage
+    ):
+        reply.message = quote_message(pending) if pending else "Ask me to preview your cart for a new quote."
+        return [entry], pending
+
+    if pending is not None:
+        if choice in NO:
+            reply.message = "Your cart is still available whenever you’re ready."
+            return [entry], None
+        if (pending.stage == "preview" and choice in YES) or (pending.stage == "high_value" and choice in HIGH_VALUE_YES):
+            reply.message, waiting, reply.order_id, reply.tools = await approve_preview(client, pending)
+            return [entry], waiting
+        if choice in UNSURE or choice in YES or choice in HIGH_VALUE_YES:
+            reply.message = quote_message(pending)
+            return [entry], pending
+
+    if choice in PREVIEW:
+        pending, event = await create_preview(client)
+        reply.tools = [event]
+        reply.message = quote_message(pending) if pending else "I couldn’t preview the cart. Check your items or budget and try again."
+        return [entry], pending
+    if choice in YES or choice in HIGH_VALUE_YES or choice in NO:
+        reply.message = "Ask me to preview your cart when you’re ready to order."
+        return [entry], None
+
+    entries = await run_model_turn(client, settings, profile, conversation, entry, reply)
+    if reply.cart and reply.cart.items and any(tool.ok and tool.name == "add_to_cart" for tool in reply.tools):
+        pending, event = await create_preview(client)
+        reply.tools.append(event)
+        if pending:
+            reply.message = quote_message(pending)
+            reply.cart = pending.preview.cart
+        return entries, pending
+    return entries, None
+
+
+async def chat_turn(
+    session: Session, settings: GenieSettings, profile: UserProfile, token: str, data: ChatRequest
+) -> GenieReply:
+    conversation = lock_conversation(session, profile.user_id, data.conversation_id)
+    reply = GenieReply(conversation_id=conversation.id, message="")
+    try:
+        async with connect_mcp(settings.genie_mcp_url, token) as client:
+            entries, pending = await handle_turn(client, settings, profile, conversation, data, reply)
+    except (APIError, ExceptionGroup) as error:
+        if isinstance(error, ExceptionGroup):
+            commerce_errors, _ = error.split(CommerceError)
+            if commerce_errors:
+                failure = commerce_errors.exceptions[0]
+                while isinstance(failure, ExceptionGroup):
+                    failure = failure.exceptions[0]
+                raise failure from None
+        logger.warning("Genie request failed (%s)", type(error).__name__)
+        raise CommerceError("genie_unavailable", "Genie could not complete the request", 502) from None
+
+    if pending:
+        reply.preview = pending.preview
+        reply.approval_stage = pending.stage
+        reply.cart = pending.preview.cart
+    conversation.pending_approval = pending.model_dump(mode="json") if pending else None
+    save_turn(conversation, [*entries, {"role": "assistant", "content": reply.message}])
+    session.add(conversation)
+    session.commit()
+    return reply

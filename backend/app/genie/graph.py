@@ -1,5 +1,5 @@
 import json
-from typing import TypedDict
+from typing import Literal, TypedDict
 from uuid import UUID
 
 from groq import APIError, AsyncGroq
@@ -8,6 +8,7 @@ from mcp import ClientSession
 from pydantic import BaseModel, Field
 
 from backend.app.commerce.cart import CartView
+from backend.app.commerce.checkout import OrderPreview
 
 MAX_TOOL_ROUNDS = 5
 DISCOVERY_TOOLS = {"search_restaurants", "get_menu"}
@@ -48,6 +49,9 @@ class GenieReply(BaseModel):
     tools: list[ToolEvent] = Field(default_factory=list)
     usage: Usage = Field(default_factory=Usage)
     cart: CartView | None = None
+    preview: OrderPreview | None = None
+    approval_stage: Literal["preview", "high_value"] | None = None
+    order_id: UUID | None = None
 
 
 class TurnState(TypedDict):
