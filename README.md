@@ -146,3 +146,13 @@ Use the same bearer token and cart for each call.
 1. Call `POST /api/orders/preview` to see the full quote and get a `confirmation_id` valid for five minutes. An edit to the cart requires a new preview.
 2. After approving the quote, send `{"confirmation_id":"<id>"}` to `POST /api/orders`. For totals above ₹2,000, the first call returns `additional_confirmation_required` and a `challenge_id`. After approving a second time, send both IDs to the same endpoint. A successful order clears the cart.
 3. Use `GET /api/orders/{order_id}` to see the order and status history. Use `POST /api/orders/{order_id}/cancel` while the status is `PLACED` or `ACCEPTED`.
+
+### Run the order simulator
+
+Apply migrations, then start the simulator from the repository root in a second terminal.
+
+```powershell
+.\.venv\Scripts\python.exe -m backend.app.simulator.worker
+```
+
+The simulator advances `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` in about 51 seconds using compressed demo timings. The quoted ETA still uses the catalogue's prep and travel estimates. Deadlines are saved in PostgreSQL so the simulator resumes after a restart. Add `--once` to process one batch and exit.
