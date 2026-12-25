@@ -72,6 +72,7 @@ class TurnState(TypedDict):
     output_tokens: int
     cart: CartView | None
     catalogue_dish_ids: list[str]
+    search_dish_ids: list[str]
 
 
 async def run_turn(
@@ -118,6 +119,7 @@ async def run_turn(
         events = list(state["events"])
         cart = state["cart"]
         known_dishes = set(state["catalogue_dish_ids"])
+        search_matches = set(state["search_dish_ids"])
         for call in messages[-1]["tool_calls"]:
             name = call["function"]["name"]
             try:
@@ -138,12 +140,15 @@ async def run_turn(
                 if ok and name in {"view_cart", "add_to_cart"}:
                     cart = CartView.model_validate(payload)
                 if ok:
-                    known_dishes.update(catalogue_dish_ids(name, payload))
+                    found = catalogue_dish_ids(name, payload)
+                    known_dishes.update(found)
+                    if name == "search_restaurants":
+                        search_matches = found
             events.append(ToolEvent(name=name, ok=ok))
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(payload)})
         return {
             "messages": messages, "events": events, "rounds": state["rounds"] + 1,
-            "cart": cart, "catalogue_dish_ids": sorted(known_dishes),
+            "cart": cart, "catalogue_dish_ids": sorted(known_dishes), "search_dish_ids": sorted(search_matches),
         }
 
     def next_step(state: TurnState) -> str:
@@ -159,5 +164,5 @@ async def run_turn(
     graph.add_edge("tools", "plan")
     return await graph.compile().ainvoke({
         "messages": messages, "events": [], "rounds": 0, "reply": "", "input_tokens": 0, "output_tokens": 0,
-        "cart": None, "catalogue_dish_ids": [],
+        "cart": None, "catalogue_dish_ids": [], "search_dish_ids": [],
     })

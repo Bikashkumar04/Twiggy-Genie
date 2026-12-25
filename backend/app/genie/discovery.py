@@ -10,6 +10,11 @@ BUDGET = re.compile(
 DEADLINE = re.compile(r"\b(?:in|within|under)\s+(\d{1,3})\s*(?:minutes?|mins?)\b", re.I)
 SPICY = re.compile(r"\bspicy\b", re.I)
 SOFTENED_SPICE = re.compile(r"\b(?:not(?: too)?|less|mildly|slightly|a little) spicy\b", re.I)
+FLEXIBLE_ORDER = re.compile(r"^(?:please\s+)?(?:order(?: me)?|get me)\s+something\b", re.I)
+ORDER_OPT_OUT = re.compile(r"\b(?:don't|do not|without ordering|just browsing)\b", re.I)
+UNVERIFIED_CART_CLAIM = re.compile(
+    r"\b(?:cart preview|added .{1,100} to your cart|adding .{1,100} to your cart)\b", re.I
+)
 
 
 def limit_argument(arguments: dict, key: str, ceiling: int) -> None:
@@ -45,3 +50,9 @@ def catalogue_dish_ids(name: str, payload: dict) -> set[str]:
     if name == "get_menu":
         return {dish["id"] for dish in payload["dishes"]}
     return set()
+
+
+def single_order_choice(message: str, matches: list[str]) -> str | None:
+    if len(matches) == 1 and FLEXIBLE_ORDER.search(message) and not ORDER_OPT_OUT.search(message.replace("’", "'")):
+        return matches[0]
+    return None

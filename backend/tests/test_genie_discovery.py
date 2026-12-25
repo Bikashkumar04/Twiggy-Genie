@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from backend.app.genie.discovery import apply_user_constraints
+from backend.app.genie.discovery import apply_user_constraints, single_order_choice
 
 
 class GenieDiscoveryTests(TestCase):
@@ -28,3 +28,9 @@ class GenieDiscoveryTests(TestCase):
         arguments = {}
         apply_user_constraints("search_restaurants", arguments, "find lunch under 30 minutes")
         self.assertEqual(arguments, {"max_eta_minutes": 30})
+
+    def test_only_one_verified_match_can_recover_an_explicit_order_request(self) -> None:
+        self.assertEqual(single_order_choice("order something spicy", ["D2707"]), "D2707")
+        self.assertIsNone(single_order_choice("order something spicy", ["D2707", "D2708"]))
+        self.assertIsNone(single_order_choice("find something spicy", ["D2707"]))
+        self.assertIsNone(single_order_choice("order something spicy, but don't add it yet", ["D2707"]))

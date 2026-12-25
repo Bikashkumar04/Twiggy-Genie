@@ -6,6 +6,7 @@ from groq import APIError, AsyncGroq, RateLimitError
 from pydantic import BaseModel, StringConstraints, model_validator
 from sqlalchemy.orm import Session
 
+from backend.app.commerce.cart import CartView
 from backend.app.commerce.errors import CommerceError
 from backend.app.config import GenieSettings
 from backend.app.genie.approval import (
@@ -14,7 +15,8 @@ from backend.app.genie.approval import (
 )
 from backend.app.genie.cart_changes import try_milder_swap
 from backend.app.genie.conversations import conversation_context, lock_conversation, save_turn
-from backend.app.genie.graph import CHAT_TOOLS, SYSTEM_PROMPT, GenieReply, Usage, run_turn
+from backend.app.genie.discovery import UNVERIFIED_CART_CLAIM, apply_user_constraints, single_order_choice
+from backend.app.genie.graph import CHAT_TOOLS, SYSTEM_PROMPT, GenieReply, ToolEvent, Usage, run_turn
 from backend.app.genie.mcp_client import Emit, GenieMcp, connect_mcp
 from backend.app.models import Conversation, UserProfile
 
@@ -60,14 +62,32 @@ async def run_model_turn(
         reply.tools, reply.cart = result["events"], result["cart"]
         reply.catalogue_dish_ids = result["catalogue_dish_ids"]
         reply.usage = Usage(input_tokens=result["input_tokens"], output_tokens=result["output_tokens"])
-        if emit and any(event.ok for event in reply.tools) and not any(
-            event.name == "add_to_cart" and event.ok for event in reply.tools
-        ):
-            await stream_answer(groq, settings.groq_model, result["messages"], reply, emit)
+        if not any(event.name == "add_to_cart" and event.ok for event in reply.tools):
+            selected = single_order_choice(entry["content"], result["search_dish_ids"])
+            if selected:
+                await add_verified_match(client, selected, entry["content"], reply)
+            if not any(event.name == "add_to_cart" and event.ok for event in reply.tools):
+                if UNVERIFIED_CART_CLAIM.search(reply.message):
+                    reply.message = "Which dish would you like me to add to your cart?"
+                elif emit and any(event.ok for event in reply.tools):
+                    await stream_answer(groq, settings.groq_model, result["messages"], reply, emit)
     entries = result["messages"][len(messages):]
     if entries[-1]["role"] == "assistant":
         entries.pop()
     return entries
+
+
+async def add_verified_match(client: GenieMcp, dish_id: str, message: str, reply: GenieReply) -> None:
+    result = await client.call_tool("view_cart", {})
+    reply.tools.append(ToolEvent(name="view_cart", ok=not result.isError))
+    if result.isError or not result.structuredContent or result.structuredContent["items"]:
+        return
+    arguments = {"dish_id": dish_id}
+    apply_user_constraints("add_to_cart", arguments, message)
+    added = await client.call_tool("add_to_cart", arguments)
+    reply.tools.append(ToolEvent(name="add_to_cart", ok=not added.isError))
+    if not added.isError:
+        reply.cart = CartView.model_validate(added.structuredContent)
 
 
 async def stream_answer(
