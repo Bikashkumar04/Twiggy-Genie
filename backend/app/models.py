@@ -1,0 +1,53 @@
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Restaurant(Base):
+    __tablename__ = "restaurants"
+    __table_args__ = (
+        CheckConstraint("latitude BETWEEN -90 AND 90", name="ck_restaurants_latitude"),
+        CheckConstraint("longitude BETWEEN -180 AND 180", name="ck_restaurants_longitude"),
+        CheckConstraint("rating BETWEEN 0 AND 5", name="ck_restaurants_rating"),
+        CheckConstraint("price_band BETWEEN 1 AND 4", name="ck_restaurants_price_band"),
+        Index("ix_restaurants_city_cuisine", "city", "cuisine"),
+    )
+
+    id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    city: Mapped[str] = mapped_column(String(100))
+    cuisine: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str] = mapped_column(Text)
+    latitude: Mapped[float]
+    longitude: Mapped[float]
+    rating: Mapped[float]
+    open_hours: Mapped[str] = mapped_column(String(100))
+    is_open: Mapped[bool]
+    price_band: Mapped[int]
+
+
+class Dish(Base):
+    __tablename__ = "dishes"
+    __table_args__ = (
+        CheckConstraint("veg_type IN ('veg', 'egg', 'nonveg')", name="ck_dishes_veg_type"),
+        CheckConstraint("spice_level BETWEEN 0 AND 5", name="ck_dishes_spice_level"),
+        CheckConstraint("price_paise >= 0", name="ck_dishes_price_paise"),
+        CheckConstraint("prep_minutes >= 0", name="ck_dishes_prep_minutes"),
+        CheckConstraint("rating BETWEEN 0 AND 5", name="ck_dishes_rating"),
+        Index("ix_dishes_restaurant_id", "restaurant_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    restaurant_id: Mapped[str] = mapped_column(ForeignKey("restaurants.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    veg_type: Mapped[str] = mapped_column(String(10))
+    jain_friendly: Mapped[bool]
+    spice_level: Mapped[int]
+    allergens: Mapped[list[str]] = mapped_column(ARRAY(String(40)))
+    price_paise: Mapped[int]
+    prep_minutes: Mapped[int]
+    rating: Mapped[float]
