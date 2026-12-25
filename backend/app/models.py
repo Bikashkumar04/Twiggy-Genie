@@ -132,3 +132,50 @@ class OrderConfirmation(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     challenge_id: Mapped[UUID | None]
+
+
+class Order(Base):
+    __tablename__ = "orders"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED')",
+            name="ck_orders_status",
+        ),
+        Index("ix_orders_next_transition_at", "next_transition_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("user_profiles.user_id"))
+    confirmation_id: Mapped[UUID] = mapped_column(ForeignKey("order_confirmations.id"), unique=True)
+    restaurant_id: Mapped[str] = mapped_column(String(20))
+    restaurant_name: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(20))
+    subtotal_paise: Mapped[int] = mapped_column(BigInteger)
+    delivery_fee_paise: Mapped[int]
+    total_paise: Mapped[int] = mapped_column(BigInteger)
+    eta_minutes: Mapped[int]
+    delivery: Mapped[dict] = mapped_column(JSONB)
+    placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    next_transition_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OrderItem(Base):
+    __tablename__ = "order_items"
+
+    order_id: Mapped[UUID] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), primary_key=True
+    )
+    dish_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    quantity: Mapped[int]
+    unit_price_paise: Mapped[int]
+
+
+class OrderStatusEvent(Base):
+    __tablename__ = "order_status_history"
+
+    order_id: Mapped[UUID] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), primary_key=True
+    )
+    status: Mapped[str] = mapped_column(String(20), primary_key=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
