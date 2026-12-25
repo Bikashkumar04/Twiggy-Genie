@@ -97,11 +97,15 @@ class Dish(Base):
 
 class Cart(Base):
     __tablename__ = "carts"
+    __table_args__ = (
+        CheckConstraint("budget_limit_paise >= 0", name="ck_carts_budget_limit"),
+    )
 
     user_id: Mapped[UUID] = mapped_column(
         ForeignKey("user_profiles.user_id", ondelete="CASCADE"), primary_key=True
     )
     version: Mapped[int] = mapped_column(BigInteger, default=0)
+    budget_limit_paise: Mapped[int | None]
 
 
 class CartItem(Base):

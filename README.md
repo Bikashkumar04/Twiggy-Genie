@@ -132,3 +132,9 @@ python -m unittest discover -s backend/tests
 ```
 
 The unit tests require no database.
+
+## Edit the cart
+
+With a bearer token, `GET /api/cart` shows the current cart. Send `POST /api/cart/items` with `dish_id` and optional `quantity` to add a dish. Use `operation: "set"` with `quantity` to replace its quantity, `operation: "remove"` to delete the line, or `operation: "replace"` with `replacement_dish_id` to swap it. A swap without `quantity` keeps the old quantity.
+
+The total includes a ₹30 delivery fee for a nonempty cart. The optional `max_total` field sets a cart budget in whole rupees. The profile budget still applies. The cart keeps its request budget until an edit supplies a new one or the cart is emptied. Failed edits leave the previous version and items intact.
