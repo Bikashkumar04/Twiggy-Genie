@@ -18,7 +18,7 @@ flowchart LR
 
 Start with one Python app hosting the FastAPI routes, the MCP endpoint, and the Genie chat endpoint. The agent connects to `/mcp` as a client, so the web demo exercises the same boundary as MCP Inspector. The MCP adapter and HTTP routes call Python service functions in the same app. Run the simulator as a separate worker from the same backend image. Serve the React and TypeScript frontend separately.
 
-Use FastAPI, Pydantic, SQLAlchemy, Alembic, PostgreSQL, the official MCP Python SDK, LangGraph, and Gemini Flash. Use Docker Compose for development and pytest for backend verification. The deployment targets in the project notes are Render, Neon, and Vercel. Confirm versions and deployment settings as those commits land.
+Use FastAPI, Pydantic, SQLAlchemy, Alembic, PostgreSQL, the official MCP Python SDK, LangGraph, and Groq. Genie calls the configured Groq model and executes its allowed tools locally through Twiggy's authenticated MCP endpoint. Use Docker Compose for development. The deployment targets in the project notes are Render, Neon, and Vercel.
 
 | Location | Responsibility |
 | --- | --- |
