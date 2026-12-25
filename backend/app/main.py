@@ -6,6 +6,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.routing import Route
 
 from backend.app.api.cart import router as cart_router
 from backend.app.api.catalogue import router as catalogue_router
@@ -15,6 +16,8 @@ from backend.app.auth import dummy_password_hash
 from backend.app.commerce.errors import CommerceError
 from backend.app.config import AuthSettings, Settings
 from backend.app.db import create_database_engine
+from backend.app.mcp.server import create_mcp_server
+from backend.app.mcp.transport import MCPTransport
 
 logger = logging.getLogger(__name__)
 
@@ -23,10 +26,14 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     app.state.auth_settings = AuthSettings()
     dummy_password_hash()
-    engine = create_database_engine(Settings())
+    settings = Settings()
+    engine = create_database_engine(settings)
     app.state.database = engine
     try:
-        yield
+        mcp_server = create_mcp_server(settings)
+        app.state.mcp_http_app = mcp_server.streamable_http_app()
+        async with mcp_server.session_manager.run():
+            yield
     finally:
         engine.dispose()
 
@@ -36,6 +43,7 @@ app.include_router(identity_router)
 app.include_router(catalogue_router)
 app.include_router(cart_router)
 app.include_router(orders_router)
+app.router.routes.append(Route("/mcp", endpoint=MCPTransport()))
 
 
 @app.exception_handler(CommerceError)

@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     postgres_db: str
     postgres_user: str
     postgres_password: str
+    mcp_allowed_hosts: str = "localhost,localhost:*,127.0.0.1,127.0.0.1:*,[::1],[::1]:*"
+    mcp_allowed_origins: str = ""
 
     @property
     def database_url(self) -> URL:
