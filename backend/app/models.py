@@ -1,6 +1,6 @@
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, Index, String, Text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -93,3 +93,25 @@ class Dish(Base):
     price_paise: Mapped[int]
     prep_minutes: Mapped[int]
     rating: Mapped[float]
+
+
+class Cart(Base):
+    __tablename__ = "carts"
+
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("user_profiles.user_id", ondelete="CASCADE"), primary_key=True
+    )
+    version: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class CartItem(Base):
+    __tablename__ = "cart_items"
+    __table_args__ = (
+        CheckConstraint("quantity BETWEEN 1 AND 99", name="ck_cart_items_quantity"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("carts.user_id", ondelete="CASCADE"), primary_key=True
+    )
+    dish_id: Mapped[str] = mapped_column(ForeignKey("dishes.id"), primary_key=True)
+    quantity: Mapped[int]
