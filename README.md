@@ -10,9 +10,12 @@ Run the commands from the repository root in PowerShell.
 
 ```powershell
 Copy-Item .env.example .env
+Add-Content .env ('AUTH_SECRET=' + (python -c 'import secrets; print(secrets.token_urlsafe(48))'))
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
 ```
+
+These setup commands are intended for a fresh installation. Do not overwrite an existing configured `.env` file.
 
 If using Docker for PostgreSQL:
 
@@ -21,6 +24,14 @@ docker compose up -d --wait db
 ```
 
 If using local PostgreSQL, configure the existing database connection in `.env`.
+
+On macOS or Linux, use `cp` to copy `.env.example` and `.venv/bin/python` for the virtual environment commands.
+
+Append a generated signing secret:
+
+```bash
+python -c 'import secrets; print("AUTH_SECRET=" + secrets.token_urlsafe(48))' >> .env
+```
 
 ## Apply database migrations
 
@@ -40,7 +51,9 @@ Apply the migrations first, then run the importer from the repository root.
 .\.venv\Scripts\python.exe -m scripts.import_catalogue
 ```
 
-The v1 files import 120 restaurants and 3,000 dishes. Running the command again updates rows by their source IDs. The importer preserves the `is_open` flags and allergen lists, stores prices in paise, and accepts spice level `0` because it appears in the v1 files.
+The v1 files import 120 restaurants and 3,000 dishes. Running the command again updates rows by their source IDs.
+
+The importer preserves the `is_open` flags and allergen lists, stores prices in paise, and accepts spice level `0` because it appears in the v1 files.
 
 ## Start the backend
 
@@ -57,4 +70,13 @@ The health endpoint returns `{"status":"ok"}` once the application can connect t
 
 The example settings use host port `5433` for Docker PostgreSQL. Local PostgreSQL typically uses port `5432`.
 
-On macOS or Linux, use `cp` to copy `.env.example` and `.venv/bin/python` for the virtual environment commands.
+## Accounts and profiles
+
+Apply the migrations before signing in. Open http://127.0.0.1:8000/docs to call the identity routes.
+
+- `POST /api/auth/signup` takes an `email`, `password`, and `profile`. The profile contains `address`, `city`, `diet`, `allergens`, and `budget` in whole rupees. Address coordinates are optional and must be supplied as a pair.
+- `POST /api/auth/login` takes an `email` and `password`. Both auth routes return a bearer token valid for one hour.
+- `GET /api/profile` reads the signed-in user's profile.
+- `PUT /api/profile` replaces it using the same fields as signup.
+
+Include the token in the `Authorization: Bearer <token>` header for authenticated requests.

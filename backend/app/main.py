@@ -2,10 +2,14 @@ from contextlib import asynccontextmanager
 import logging
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from backend.app.config import Settings
+from backend.app.api.identity import router as identity_router
+from backend.app.auth import dummy_password_hash
+from backend.app.config import AuthSettings, Settings
 from backend.app.db import create_database_engine
 
 logger = logging.getLogger(__name__)
@@ -13,6 +17,8 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.auth_settings = AuthSettings()
+    dummy_password_hash()
     engine = create_database_engine(Settings())
     app.state.database = engine
     try:
@@ -22,6 +28,16 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Twiggy Commerce API", lifespan=lifespan)
+app.include_router(identity_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+    details = [
+        {"loc": issue["loc"], "msg": issue["msg"], "type": issue["type"]}
+        for issue in error.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": details})
 
 
 @app.get("/health")
