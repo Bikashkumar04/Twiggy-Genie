@@ -80,3 +80,17 @@ Apply the migrations before signing in. Open http://127.0.0.1:8000/docs to call 
 - `PUT /api/profile` replaces it using the same fields as signup.
 
 Include the token in the `Authorization: Bearer <token>` header for authenticated requests.
+
+### Get a test bearer token
+
+`POST /api/eval/token` creates a fresh user on each call. Supply a city, diet (`veg`, `jain`, `eggetarian`, or `nonveg`), an allergen list, and a budget in whole rupees.
+
+```powershell
+$testUser = Invoke-RestMethod -Method Post `
+  -Uri http://127.0.0.1:8000/api/eval/token `
+  -ContentType 'application/json' `
+  -Body '{"diet":"eggetarian","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+
+Invoke-RestMethod -Uri http://127.0.0.1:8000/api/profile `
+  -Headers @{ Authorization = "Bearer $($testUser.token)" }
+```

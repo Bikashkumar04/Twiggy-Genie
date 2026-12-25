@@ -6,7 +6,13 @@ from sqlalchemy.dialects.postgresql import insert
 from backend.app.api.dependencies import AuthConfig, CurrentProfile, DbSession, unauthorized
 from backend.app.auth import issue_token, password_hasher, password_matches
 from backend.app.models import User, UserProfile
-from backend.app.profiles import DeliveryProfile, ProfileResponse, save_delivery_profile
+from backend.app.profiles import (
+    DeliveryProfile,
+    FoodPreferences,
+    ProfileResponse,
+    save_delivery_profile,
+    save_preferences,
+)
 
 router = APIRouter(prefix="/api", tags=["identity"])
 
@@ -53,6 +59,22 @@ def login(data: Credentials, session: DbSession, settings: AuthConfig) -> TokenR
         user.password_hash = password_hasher.hash(data.password)
         session.commit()
     return TokenResponse(token=issue_token(user.id, settings))
+
+
+@router.post("/eval/token")
+def evaluation_token(
+    data: FoodPreferences, session: DbSession, settings: AuthConfig
+) -> TokenResponse:
+    user = User()
+    session.add(user)
+    session.flush()
+
+    profile = UserProfile(user_id=user.id)
+    save_preferences(profile, data)
+    session.add(profile)
+    token = issue_token(user.id, settings)
+    session.commit()
+    return TokenResponse(token=token)
 
 
 @router.get("/profile")
