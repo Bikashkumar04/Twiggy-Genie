@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from backend.app.api.cart import router as cart_router
 from backend.app.api.catalogue import router as catalogue_router
 from backend.app.api.identity import router as identity_router
+from backend.app.api.orders import router as orders_router
 from backend.app.auth import dummy_password_hash
 from backend.app.commerce.errors import CommerceError
 from backend.app.config import AuthSettings, Settings
@@ -34,6 +35,7 @@ app = FastAPI(title="Twiggy Commerce API", lifespan=lifespan)
 app.include_router(identity_router)
 app.include_router(catalogue_router)
 app.include_router(cart_router)
+app.include_router(orders_router)
 
 
 @app.exception_handler(CommerceError)
