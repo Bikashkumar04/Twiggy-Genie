@@ -45,5 +45,5 @@ class GenieSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     groq_api_key: SecretStr | None = None
-    groq_model: str = "openai/gpt-oss-120b"
+    groq_model: str = "openai/gpt-oss-20b"
     genie_mcp_url: str = "http://127.0.0.1:8000/mcp"

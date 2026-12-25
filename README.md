@@ -182,3 +182,19 @@ npx --yes @modelcontextprotocol/inspector@2.13.0 --cli $mcpUrl --transport http 
 Tool prices and totals use paise. Inputs such as `max_price` and `max_total` use whole rupees. Commerce failures are MCP tool errors with a code and message, such as `budget_exceeded` or `confirmation_stale`. Missing and invalid bearer credentials return HTTP 401.
 
 For a remote deployment, use HTTPS and set `MCP_ALLOWED_HOSTS` to the hostname received by the backend. It accepts comma-separated hosts. If a browser connects directly with an `Origin` header, list its exact trusted origins in `MCP_ALLOWED_ORIGINS`, also comma-separated. Loopback hosts are enabled by default for local clients.
+
+## Run Genie in the browser
+
+Set `GROQ_API_KEY` in the backend `.env`, install the updated Python requirements, apply migrations, and start the API. Genie uses `openai/gpt-oss-20b` on Groq by default. Set `GROQ_MODEL` to use a different Groq tool-calling model. If the API runs on a different port, set `GENIE_MCP_URL` to its `/mcp` URL and make sure that URL’s host is in `MCP_ALLOWED_HOSTS`.
+
+In a separate PowerShell terminal, start the web app with Node.js 22.12 or newer.
+
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
+
+Open the URL printed by Vite. Create an account, set delivery preferences, and try asking for a dish. The cart preview shows the full total. Select **Confirm** or say “yes” to place the displayed quote. For a high-value order, select **Confirm again** or type “confirm high-value order.”
+
+Vite proxies `/api` to `http://127.0.0.1:8000` in development. Set `TWIGGY_DEV_API_URL` to override the proxy target. Build the frontend with `npm run build`. In production, serve the web app and proxy `/api` to FastAPI on the same origin.
