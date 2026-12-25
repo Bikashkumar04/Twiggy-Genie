@@ -18,6 +18,7 @@ from backend.app.profiles import Budget, Diet
 NonnegativeInt = Annotated[int, Field(ge=0)]
 SpiceLevel = Annotated[int, Field(ge=0, le=5)]
 DishOrRestaurantId = Annotated[str, Field(min_length=1, max_length=20)]
+LOOPBACK_HOSTS = ("localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*", "[::1]", "[::1]:*")
 
 
 class SearchResults(BaseModel):
@@ -39,12 +40,13 @@ class PlaceOrderResult(BaseModel):
 
 
 def create_mcp_server(settings: Settings) -> FastMCP:
+    configured_hosts = [host.strip() for host in settings.mcp_allowed_hosts.split(",") if host.strip()]
     server = FastMCP(
         "Twiggy Commerce",
         stateless_http=True,
         json_response=True,
         transport_security=TransportSecuritySettings(
-            allowed_hosts=[host.strip() for host in settings.mcp_allowed_hosts.split(",") if host.strip()],
+            allowed_hosts=list(dict.fromkeys((*LOOPBACK_HOSTS, *configured_hosts))),
             allowed_origins=[origin.strip() for origin in settings.mcp_allowed_origins.split(",") if origin.strip()],
         ),
     )

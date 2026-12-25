@@ -181,11 +181,11 @@ npx --yes @modelcontextprotocol/inspector@2.13.0 --cli $mcpUrl --transport http 
 
 Tool prices and totals use paise. Inputs such as `max_price` and `max_total` use whole rupees. Commerce failures are MCP tool errors with a code and message, such as `budget_exceeded` or `confirmation_stale`. Missing and invalid bearer credentials return HTTP 401.
 
-For a remote deployment, use HTTPS and set `MCP_ALLOWED_HOSTS` to the hostname received by the backend. It accepts comma-separated hosts. If a browser connects directly with an `Origin` header, list its exact trusted origins in `MCP_ALLOWED_ORIGINS`, also comma-separated. Loopback hosts are enabled by default for local clients.
+For a remote deployment, use HTTPS and set `MCP_ALLOWED_HOSTS` to the hostname received by the backend. Comma-separated entries are added to the built-in loopback allowlist used by Genie. If a browser connects directly with an `Origin` header, list its exact trusted origins in `MCP_ALLOWED_ORIGINS`, also comma-separated.
 
 ## Run Genie in the browser
 
-Set `GROQ_API_KEY` in the backend `.env`, install the updated Python requirements, apply migrations, and start the API. Genie uses `openai/gpt-oss-20b` on Groq by default. Set `GROQ_MODEL` to use a different Groq tool-calling model. If the API runs on a different port, set `GENIE_MCP_URL` to its `/mcp` URL and make sure that URL’s host is in `MCP_ALLOWED_HOSTS`.
+Set `GROQ_API_KEY` in the backend `.env`, install the updated Python requirements, apply migrations, and start the API. Genie uses `openai/gpt-oss-20b` on Groq by default. Set `GROQ_MODEL` to use a different Groq tool-calling model. If the API runs on a different port, set `GENIE_MCP_URL` to its `/mcp` URL.
 
 In a separate PowerShell terminal, start the web app with Node.js 22.12 or newer.
 
