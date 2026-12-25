@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from backend.app.api.catalogue import router as catalogue_router
 from backend.app.api.identity import router as identity_router
 from backend.app.auth import dummy_password_hash
 from backend.app.config import AuthSettings, Settings
@@ -29,6 +30,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Twiggy Commerce API", lifespan=lifespan)
 app.include_router(identity_router)
+app.include_router(catalogue_router)
 
 
 @app.exception_handler(RequestValidationError)

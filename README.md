@@ -27,7 +27,7 @@ If using local PostgreSQL, configure the existing database connection in `.env`.
 
 On macOS or Linux, use `cp` to copy `.env.example` and `.venv/bin/python` for the virtual environment commands.
 
-Append a generated signing secret:
+Append a generated signing secret if one has not already been configured:
 
 ```bash
 python -c 'import secrets; print("AUTH_SECRET=" + secrets.token_urlsafe(48))' >> .env
@@ -94,3 +94,41 @@ $testUser = Invoke-RestMethod -Method Post `
 Invoke-RestMethod -Uri http://127.0.0.1:8000/api/profile `
   -Headers @{ Authorization = "Bearer $($testUser.token)" }
 ```
+
+### Search restaurants and menus
+
+Use a bearer token with `GET /api/restaurants` or `GET /api/restaurants/{restaurant_id}/menu`.
+
+Both endpoints accept:
+
+- `query`
+- `diet`
+- `max_price` in rupees
+- `max_eta_minutes`
+- `min_spice`
+
+Search additionally accepts:
+
+- `cuisine`
+- `min_rating`
+- `limit`
+
+Search uses one matching dish per open restaurant. Menu responses include the restaurant's open status and its matching dishes.
+
+Prices in responses use `price_paise` and describe the dish before any order fees.
+
+Both endpoints apply the signed-in user's city, diet, allergens, and default budget. A filter can narrow those preferences.
+
+When a user's allergen falls outside the catalogue's supported labels, the search returns no matches.
+
+The ETA is prep time plus estimated travel at 25 km/h over straight-line distance with a five-minute pickup buffer. Travel uses supplied address coordinates or the median of the city's restaurant coordinates.
+
+## Run unit tests
+
+Run the catalogue unit tests from the activated virtual environment:
+
+```powershell
+python -m unittest discover -s backend/tests
+```
+
+The unit tests require no database.
