@@ -38,13 +38,15 @@ These are target paths. Add each module when its first working feature lands. Ke
 | Records | What they store |
 | --- | --- |
 | Users and profiles | Argon2 password hash for normal accounts, address, city, diet, allergens, and default budget. Support `veg`, `jain`, `eggetarian`, and `nonveg`. |
-| Restaurants and dishes | Imported IDs, location, opening data, prices, ratings, prep times, spice, diet, and allergens. Validate mappings against the dataset README at import time. |
+| Restaurants and dishes | Preserve source IDs such as `R001` and `D0001`. Import restaurant coordinates, `open_hours`, and `is_open`, and dish prices, `prep_minutes`, `veg_type`, `jain_friendly`, and allergen lists. |
 | Carts and cart items | User ownership, a cart version, dish IDs, and quantities. Use one active cart and one restaurant per cart for the first release. |
 | Order confirmations | User, cart version, quoted totals and checkout details, expiry, and consumption state. Track extra acknowledgement for high-value orders. |
 | Orders, order items, and status history | User ownership, immutable checkout snapshots, current status, and timestamped transitions. |
 | Conversations and messages | User ownership, turn history, and the preview awaiting consent, if any. |
 
-The bearer token supplies the identity for every cart, order, and conversation lookup. `POST /api/eval/token` creates a fresh user for each valid profile request and returns `{"token":"..."}` with the same MCP authentication semantics. The profile contract has a city and may omit an address, so use a documented city-level ETA origin for those requests. Verify the dataset location fields before naming the exact fallback. Store and calculate money in integer paise. Expose clearly named currency fields and document what counts toward the total.
+Seed from `twiggy_genie_v1/restaurants.json` and `twiggy_genie_v1/dishes.json`. The JSON preserves booleans and allergen lists. Join on `restaurant_id`, convert rupee prices to integer paise, and use `is_open: false` to block orders. The local [dataset README](twiggy_genie_v1/README.md) documents the fields and the parallel CSV files.
+
+The bearer token supplies the identity for every cart, order, and conversation lookup. `POST /api/eval/token` creates a fresh user for each valid profile request and returns `{"token":"..."}` with the same MCP authentication semantics. For profiles with address coordinates, calculate travel from the restaurant's `lat` and `lng` to the address. For city-only profiles, use the median restaurant latitude and longitude in that city as an estimated destination. Store and calculate money in integer paise. Expose clearly named currency fields and document what counts toward the total.
 
 ## Tool contract
 

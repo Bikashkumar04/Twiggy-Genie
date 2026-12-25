@@ -14,7 +14,7 @@ Work in this order. Each numbered row is one reviewable commit with a verificati
 | --- | --- | --- |
 | 1.1 | `chore: bootstrap FastAPI and local Postgres` | A fresh clone can install dependencies, start the database, and call the health endpoint using documented commands. Add `.env.example` with placeholder values and ignore local secrets. |
 | 1.2 | `feat: add the initial catalogue migration` | Alembic creates the restaurant and dish tables against a clean Postgres database. |
-| 1.3 | `feat: import and validate the Twiggy dataset` | Download the supplied archive, inspect its README and the 40 intents, and record the actual field mappings. Verify roughly 120 restaurants and 3,000 dishes against the archive, and verify a second import does not duplicate rows. Document how to obtain the dataset locally. |
+| 1.3 | `feat: import and validate the Twiggy dataset` | Seed from the local `twiggy_genie_v1/restaurants.json` and `twiggy_genie_v1/dishes.json`. Preserve original IDs, validate dish-to-restaurant links, and verify that two imports still produce exactly 120 restaurants and 3,000 dishes. Document the import command and source path. |
 
 ## 2. Identity and catalogue
 
@@ -57,7 +57,7 @@ Work in this order. Each numbered row is one reviewable commit with a verificati
 
 | Part | Commit message | Done when |
 | --- | --- | --- |
-| 6.1 | `feat: run end-to-end evaluations on sample intents` | A script runs at least 25 supplied intents with fresh profiles and the same Genie and MCP path. Assert expected outcomes and report task success, constraint violations, average tool calls, end-to-end latency, and cost. Label estimated or unavailable cost explicitly. |
+| 6.1 | `feat: run end-to-end evaluations on sample intents` | A script runs at least 25 of the 40 cases in `twiggy_genie_v1/intents.json` with fresh profiles and the same Genie and MCP path. Use each case's `profile`, `text`, and `expect` fields. Report task success, constraint violations, average tool calls, end-to-end latency, and cost. Label estimated or unavailable cost explicitly. |
 | 6.2 | `docs: record evaluation results and a failure investigation` | Run the suite, publish actual measured results and the reproduction command in the README, and describe one real failure and the resulting change. Commit any behavior fix separately and rerun the suite. |
 | 6.3 | `ci: run backend and frontend checks` | GitHub Actions runs migrations and backend tests with Postgres, and checks and builds the frontend. |
 | 6.4 | `chore: package and document the public deployment` | Deploy the app and simulator, apply migrations, seed the catalogue, and confirm sign-up, chat, and ordering in the hosted UI. Connect MCP Inspector to the public endpoint, verify the public repo meets the brief's creation-date requirement, and link the demo and docs in the README. |
