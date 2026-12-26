@@ -22,7 +22,9 @@ ALLERGY = re.compile(
     re.I,
 )
 ALLERGEN_FREE = re.compile(r"\b([a-z]+(?:[- ]nuts?)?)[- ]free\b", re.I)
-MORE = re.compile(r"(?:please )?(?:show me |suggest |find )?(?:more|other) (?:options|restaurants|dishes)[.!?]?", re.I)
+MORE = re.compile(r"(?:please )?(?:show me |suggest |find )?(?:more(?: (?:options|restaurants|dishes))?|other (?:options|restaurants|dishes))[.!?]?", re.I)
+SERVING_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+SERVINGS = re.compile(r"\bfor\s+(one|two|three|four|five|six|[1-9][0-9]?)\b(?:\s+(?:people|persons?|servings?))?(?!\s+(?:min(?:ute)?s?|hours?|rupees)\b)", re.I)
 VAGUE = re.compile(r"(?:(?:i want|find me|suggest) )?something(?: (?:nice|good|to eat))?[.!?]?", re.I)
 BROWSE = re.compile(
     r"(?:please )?(?:show(?: me)?|find(?: me)?|recommend|suggest|list)\b|"
@@ -32,7 +34,7 @@ NAMED_RECOMMENDATION = re.compile(r"(?:please )?order from (.{1,100}),\s*whateve
 GENERIC_WORDS = re.compile(
     r"\b(?:please|show|find|recommend|suggest|list|me|some|something|restaurants?|dishes|foods?|"
     r"options|available|delivered|delivery|that|arrives?|my|near|in|within|with|under|for|the|a|and|"
-    r"lunch|dinner|desserts?|rupees|₹)\b", re.I
+    r"lunch|dinner|desserts?|best|top|most|authentic|rupees|₹)\b", re.I
 )
 DIET_RANK = {"nonveg": 0, "eggetarian": 1, "veg": 2, "jain": 3}
 
@@ -51,6 +53,10 @@ def requested_constraints(message: str) -> dict:
     deadline = DEADLINE.search(message)
     if deadline:
         constraints["max_eta_minutes"] = int(deadline[1])
+    servings = SERVINGS.search(message)
+    if servings:
+        value = servings[1].casefold()
+        constraints["servings"] = SERVING_WORDS[value] if value in SERVING_WORDS else int(value)
     diets = [DIETS.get(match[0].lower(), "nonveg") for match in DIET.finditer(message)]
     if diets:
         constraints["diet"] = max(diets, key=DIET_RANK.get)
@@ -80,13 +86,14 @@ def is_simple_discovery(message: str) -> bool:
     if not BROWSE.search(message) or re.search(r"\b(order|add|buy|swap|replace|remove|checkout)\b", message, re.I):
         return False
     remainder = message
-    for pattern in (BUDGET, DEADLINE, ALLERGY, ALLERGEN_FREE, DIET, SPICY, GENERIC_WORDS):
+    for pattern in (BUDGET, DEADLINE, SERVINGS, ALLERGY, ALLERGEN_FREE, DIET, SPICY, GENERIC_WORDS):
         remainder = pattern.sub(" ", remainder)
     return not re.search(r"\w", remainder)
 
 
 def apply_user_constraints(name: str, arguments: dict, message: str, *, previous: dict | None = None) -> None:
-    constraints = merge_constraints(previous or {}, requested_constraints(message))
+    current = requested_constraints(message)
+    constraints = merge_constraints(previous or {}, current)
     max_total = constraints.get("max_total")
 
     if name not in ("search_restaurants", "get_menu", "add_to_cart") or arguments.get("operation") == "remove":
@@ -106,13 +113,20 @@ def apply_user_constraints(name: str, arguments: dict, message: str, *, previous
     if name == "add_to_cart" and constraints.get("min_spice"):
         limit = constraints["min_spice"]
         arguments["min_spice"] = limit
+    if name == "add_to_cart" and arguments.get("operation", "add") == "add" and "servings" in constraints:
+        if "servings" in current or arguments.get("quantity") is None:
+            arguments["quantity"] = constraints["servings"]
     if name not in ("search_restaurants", "get_menu"):
         return
     if name == "search_restaurants" and "cuisine" in constraints:
         arguments["cuisine"] = constraints["cuisine"]
 
+    servings = constraints.get("servings", 1)
+    arguments.pop("servings", None)
+    if servings > 1:
+        arguments["servings"] = servings
     if max_total is not None:
-        max_price = max(0, max_total - DELIVERY_FEE_PAISE // 100)
+        max_price = max(0, max_total - DELIVERY_FEE_PAISE // 100) // servings
         limit_argument(arguments, "max_price", max_price)
     else:
         arguments.pop("max_price", None)

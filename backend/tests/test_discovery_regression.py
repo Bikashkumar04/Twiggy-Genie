@@ -104,6 +104,25 @@ class DiscoveryRegressionTests(IsolatedAsyncioTestCase):
         reply, _ = await self.chat("Jain food under ₹500")
         self.assertEqual(reply.catalogue_dish_ids, ["D2"])
 
+    async def test_jain_dinner_for_two_ranks_and_pages_affordable_servings(self):
+        for dish in self.fixtures.dishes[:8]:
+            dish.jain_friendly = True
+        self.fixtures.dishes[2].rating = 4.9
+        self.fixtures.dishes[3].price_paise = 27_000
+        self.profile.allergens = ["peanut"]
+        first, pending = await self.chat("A Jain dinner for two under ₹550")
+        self.assertIsNone(pending)
+        self.assertEqual(first.catalogue_dish_ids[0], "D2")
+        self.assertEqual(len(first.catalogue_dish_ids), 5)
+        self.assertIn("× 2, ₹530.00", first.message)
+        self.assertNotIn("D3", first.catalogue_dish_ids)
+        self.assertNotIn("D0", first.catalogue_dish_ids)
+        more, _ = await self.chat("more")
+        self.assertTrue(more.catalogue_dish_ids)
+        self.assertFalse(set(first.catalogue_dish_ids) & set(more.catalogue_dish_ids))
+        args = self.mcp.call_tool.await_args.args[1]
+        self.assertEqual((args["diet"], args["servings"], args["offset"], args["max_price"]), ("jain", 2, 5, 260))
+
     async def test_eta_and_safe_alternatives(self):
         reply, _ = await self.chat("Food delivered within 30 minutes")
         self.assertEqual(reply.catalogue_dish_ids, ["D1"])

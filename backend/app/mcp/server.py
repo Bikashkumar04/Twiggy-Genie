@@ -65,13 +65,14 @@ def create_mcp_server(settings: Settings) -> FastMCP:
         min_rating: Annotated[float, Field(ge=0, le=5)] = 0,
         limit: Annotated[int, Field(ge=1, le=50)] = 20,
         offset: NonnegativeInt = 0,
+        servings: Annotated[int, Field(ge=1, le=99)] = 1,
         exclude_allergens: Annotated[list[Allergen], Field(max_length=40)] | None = None,
     ) -> SearchResults:
         """Find open restaurants in your city. Price filters use whole rupees."""
         filters = catalogue.SearchFilters(
             query=query, diet=diet, max_price=max_price, max_eta_minutes=max_eta_minutes,
             min_spice=min_spice, cuisine=cuisine, min_rating=min_rating, limit=limit,
-            offset=offset, exclude_allergens=exclude_allergens or [],
+            offset=offset, exclude_allergens=exclude_allergens or [], servings=servings,
         )
         restaurants = await run_commerce(
             ctx, lambda session, profile: catalogue.search_restaurants(session, profile, filters)
@@ -87,12 +88,14 @@ def create_mcp_server(settings: Settings) -> FastMCP:
         max_price: NonnegativeInt | None = None,
         max_eta_minutes: NonnegativeInt | None = None,
         min_spice: SpiceLevel = 0,
+        servings: Annotated[int, Field(ge=1, le=99)] = 1,
         exclude_allergens: Annotated[list[Allergen], Field(max_length=40)] | None = None,
     ) -> catalogue.RestaurantMenu:
         """Read a menu and its open status, using your profile's food constraints."""
         filters = catalogue.MenuFilters(
             query=query, diet=diet, max_price=max_price,
             max_eta_minutes=max_eta_minutes, min_spice=min_spice, exclude_allergens=exclude_allergens or [],
+            servings=servings,
         )
 
         def read_menu(session: Session, profile: UserProfile) -> catalogue.RestaurantMenu:

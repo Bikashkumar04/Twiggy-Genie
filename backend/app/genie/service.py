@@ -103,7 +103,7 @@ async def run_model_turn(
         reply.message = "I updated your cart."
     elif result["catalogue_matches"]:
         matches = [RestaurantMatch.model_validate(row) for row in result["catalogue_matches"]]
-        reply.message = render_matches(matches, "Here are the options I could verify:")
+        reply.message = render_matches(matches, "Here are the options I could verify:", constraints.get("servings", 1))
         reply.catalogue_dish_ids = [match.matching_dish.id for match in matches]
         if emit:
             emit("delta", {"text": reply.message})

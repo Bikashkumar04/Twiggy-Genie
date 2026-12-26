@@ -22,14 +22,15 @@ def discovery_context(conversation: Conversation) -> tuple[dict, dict | None]:
     return constraints, page
 
 
-def render_matches(matches: list[RestaurantMatch], heading: str) -> str:
+def render_matches(matches: list[RestaurantMatch], heading: str, servings: int = 1) -> str:
     lines = [heading]
     for match in matches:
         dish = match.matching_dish
         restaurant_name = " ".join(match.restaurant.name.split())
         dish_name = " ".join(dish.name.split())
-        total = (dish.price_paise + DELIVERY_FEE_PAISE) / 100
-        lines.append(f"• {restaurant_name} — {dish_name}, ₹{total:,.2f} with delivery, about {dish.eta_minutes} min")
+        total = (dish.price_paise * servings + DELIVERY_FEE_PAISE) / 100
+        quantity = f" × {servings}" if servings > 1 else ""
+        lines.append(f"• {restaurant_name} — {dish_name}{quantity}, ₹{total:,.2f} with delivery, about {dish.eta_minutes} min")
     return "\n".join(lines)
 
 
@@ -63,6 +64,8 @@ async def browse(
         return page
 
     heading = "Here are restaurants with matching dishes:"
+    if arguments.get("diet") == "jain":
+        heading = "Here are top-rated Jain-friendly dishes from the catalogue:"
     if same_search and page.get("alternative"):
         heading = "Here are more alternatives that keep your dietary, allergen, and budget limits:"
     using_alternative = bool(same_search and page.get("alternative"))
@@ -83,7 +86,7 @@ async def browse(
             )
 
     reply.catalogue_dish_ids = [match.matching_dish.id for match in matches]
-    reply.message = render_matches(matches, heading) if matches else (
+    reply.message = render_matches(matches, heading, arguments.get("servings", 1)) if matches else (
         "There are no more verified matches for these preferences." if more else
         "I found no verified matches. Would you like to try a different budget or delivery time?"
     )

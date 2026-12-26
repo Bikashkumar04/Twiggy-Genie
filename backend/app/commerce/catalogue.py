@@ -21,6 +21,7 @@ class MenuFilters(BaseModel):
     query: SearchText | None = None
     diet: Diet | None = None
     exclude_allergens: list[Allergen] = Field(default_factory=list, max_length=40)
+    servings: int = Field(default=1, ge=1, le=99)
     max_price: int | None = Field(default=None, ge=0)
     max_eta_minutes: int | None = Field(default=None, ge=0)
     min_spice: int = Field(default=0, ge=0, le=5)
@@ -88,7 +89,7 @@ def matching_dishes(
     profile: UserProfile,
     filters: MenuFilters,
 ) -> list[MenuItem]:
-    price_limit = profile.budget_paise - DELIVERY_FEE_PAISE
+    price_limit = (profile.budget_paise - DELIVERY_FEE_PAISE) // filters.servings
     if filters.max_price is not None:
         price_limit = min(price_limit, filters.max_price * 100)
 
@@ -124,7 +125,10 @@ def matching_dishes(
                 rating=dish.rating,
             )
         )
-    return sorted(matches, key=lambda dish: (dish.eta_minutes, dish.price_paise, dish.id))
+    jain_search = filters.diet == "jain" or profile.diet == "jain"
+    return sorted(matches, key=lambda dish: (
+        -dish.rating if jain_search else 0, dish.eta_minutes, dish.price_paise, dish.id,
+    ))
 
 
 def search_restaurants(
@@ -168,9 +172,11 @@ def search_restaurants(
                     matching_dish=dishes[0],
                 )
             )
-    results.sort(
-        key=lambda match: (-match.restaurant.rating, match.matching_dish.eta_minutes, match.restaurant.id)
-    )
+    jain_search = filters.diet == "jain" or profile.diet == "jain"
+    results.sort(key=lambda match: (
+        -match.matching_dish.rating if jain_search else 0,
+        -match.restaurant.rating, match.matching_dish.eta_minutes, match.restaurant.id,
+    ))
     return results[filters.offset:filters.offset + filters.limit]
 
 
