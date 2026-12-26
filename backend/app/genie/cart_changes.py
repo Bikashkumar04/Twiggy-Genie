@@ -4,12 +4,14 @@ from dataclasses import dataclass
 from backend.app.commerce.cart import CartView
 from backend.app.commerce.catalogue import RestaurantMenu
 from backend.app.genie.graph import ToolEvent
+from backend.app.genie.discovery import apply_user_constraints
 from backend.app.genie.mcp_client import GenieMcp
 
 MILD_SWAP = re.compile(
     r"(?:please )?(?:swap|replace) (.+?) (?:for|with) something less spicy(?: from the same restaurant)?[.!]?",
     re.IGNORECASE,
 )
+QUANTITY_CHANGE = re.compile(r"(?:please )?make it (two|three|four|[1-9][0-9]?)[.!]?", re.I)
 
 
 @dataclass
@@ -19,7 +21,7 @@ class CartChange:
     cart: CartView | None = None
 
 
-async def try_milder_swap(client: GenieMcp, message: str) -> CartChange | None:
+async def try_milder_swap(client: GenieMcp, message: str, constraints: dict | None = None) -> CartChange | None:
     match = MILD_SWAP.fullmatch(message)
     if match is None:
         return None
@@ -39,7 +41,10 @@ async def try_milder_swap(client: GenieMcp, message: str) -> CartChange | None:
         return CartChange("Which dish in your cart would you like to swap?", events, cart)
 
     line = matching[0]
-    result = await client.call_tool("get_menu", {"restaurant_id": cart.restaurant_id})
+    menu_args = {"restaurant_id": cart.restaurant_id}
+    apply_user_constraints("get_menu", menu_args, message, previous=constraints)
+    menu_args.pop("min_spice", None)
+    result = await client.call_tool("get_menu", menu_args)
     events.append(ToolEvent(name="get_menu", ok=not result.isError))
     if result.isError:
         return CartChange("I couldn't read that restaurant's menu. Please try again.", events, cart)
@@ -55,10 +60,33 @@ async def try_milder_swap(client: GenieMcp, message: str) -> CartChange | None:
         return CartChange("I couldn't find a milder option from this restaurant within your budget.", events, cart)
 
     replacement = min(candidates, key=lambda item: (item.spice_level, item.eta_minutes, item.id))
-    result = await client.call_tool("add_to_cart", {
+    arguments = {
         "operation": "replace", "dish_id": line.dish_id, "replacement_dish_id": replacement.id,
-    })
+    }
+    apply_user_constraints("add_to_cart", arguments, message, previous=constraints)
+    result = await client.call_tool("add_to_cart", arguments)
     events.append(ToolEvent(name="add_to_cart", ok=not result.isError))
     if result.isError:
         return CartChange("I couldn't make that swap. Your original cart is still available.", events, cart)
     return CartChange(f"I swapped {line.name} for {replacement.name}.", events, CartView.model_validate(result.structuredContent))
+
+
+async def try_quantity_change(client: GenieMcp, message: str, constraints: dict) -> CartChange | None:
+    match = QUANTITY_CHANGE.fullmatch(message)
+    if match is None:
+        return None
+    quantity = {"two": 2, "three": 3, "four": 4}.get(match[1].lower(), match[1])
+    result = await client.call_tool("view_cart", {})
+    events = [ToolEvent(name="view_cart", ok=not result.isError)]
+    if result.isError:
+        return CartChange("I couldn’t read your cart. Please try again.", events)
+    cart = CartView.model_validate(result.structuredContent)
+    if len(cart.items) != 1:
+        return CartChange("Which dish would you like me to change?", events, cart)
+    arguments = {"operation": "set", "dish_id": cart.items[0].dish_id, "quantity": int(quantity)}
+    apply_user_constraints("add_to_cart", arguments, message, previous=constraints)
+    updated = await client.call_tool("add_to_cart", arguments)
+    events.append(ToolEvent(name="add_to_cart", ok=not updated.isError))
+    if updated.isError:
+        return CartChange("I couldn’t change the quantity within your current limits. Your cart is still available.", events, cart)
+    return CartChange("I updated the quantity.", events, CartView.model_validate(updated.structuredContent))

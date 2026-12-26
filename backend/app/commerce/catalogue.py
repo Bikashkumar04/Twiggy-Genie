@@ -5,10 +5,12 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backend.app.commerce.eligibility import avoids_allergens, meets_diet
+from backend.app.commerce.eligibility import CATALOGUE_ALLERGENS, allergen_labels, avoids_allergens, meets_diet
+from backend.app.commerce.errors import CommerceError
 from backend.app.commerce.eta import delivery_destination, travel_minutes
 from backend.app.models import Dish, Restaurant, UserProfile
-from backend.app.profiles import Diet
+from backend.app.commerce.pricing import DELIVERY_FEE_PAISE
+from backend.app.profiles import Allergen, Diet, normalize_city
 
 SearchText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
@@ -18,6 +20,7 @@ class MenuFilters(BaseModel):
 
     query: SearchText | None = None
     diet: Diet | None = None
+    exclude_allergens: list[Allergen] = Field(default_factory=list, max_length=40)
     max_price: int | None = Field(default=None, ge=0)
     max_eta_minutes: int | None = Field(default=None, ge=0)
     min_spice: int = Field(default=0, ge=0, le=5)
@@ -27,6 +30,7 @@ class SearchFilters(MenuFilters):
     cuisine: SearchText | None = None
     min_rating: float = Field(default=0, ge=0, le=5)
     limit: int = Field(default=20, ge=1, le=50)
+    offset: int = Field(default=0, ge=0)
 
 
 class RestaurantSummary(BaseModel):
@@ -66,8 +70,15 @@ class RestaurantMenu(BaseModel):
 
 
 def city_restaurants(session: Session, city: str) -> list[Restaurant]:
-    statement = select(Restaurant).where(func.lower(Restaurant.city) == city.lower())
+    city = normalize_city(city)
+    names = ["bengaluru", "bangalore"] if city == "bengaluru" else [city]
+    statement = select(Restaurant).where(func.lower(func.trim(Restaurant.city)).in_(names))
     return list(session.scalars(statement))
+
+
+def check_catalogue_allergens(profile: UserProfile, filters: MenuFilters) -> None:
+    if allergen_labels([*profile.allergens, *filters.exclude_allergens]) - CATALOGUE_ALLERGENS:
+        raise CommerceError("unsupported_allergen", "The catalogue cannot verify an allergen in your profile or request", 422)
 
 
 def matching_dishes(
@@ -77,7 +88,7 @@ def matching_dishes(
     profile: UserProfile,
     filters: MenuFilters,
 ) -> list[MenuItem]:
-    price_limit = profile.budget_paise
+    price_limit = profile.budget_paise - DELIVERY_FEE_PAISE
     if filters.max_price is not None:
         price_limit = min(price_limit, filters.max_price * 100)
 
@@ -85,7 +96,7 @@ def matching_dishes(
     restaurant_matches = any(
         query in value.casefold() for value in (restaurant.name, restaurant.cuisine)
     )
-    allergens = set(profile.allergens)
+    allergens = allergen_labels([*profile.allergens, *filters.exclude_allergens])
     matches = []
     for dish in dishes:
         eta = dish.prep_minutes + travel_time
@@ -119,6 +130,7 @@ def matching_dishes(
 def search_restaurants(
     session: Session, profile: UserProfile, filters: SearchFilters
 ) -> list[RestaurantMatch]:
+    check_catalogue_allergens(profile, filters)
     restaurants = city_restaurants(session, profile.city)
     destination = delivery_destination(profile, restaurants)
     if destination is None:
@@ -159,14 +171,15 @@ def search_restaurants(
     results.sort(
         key=lambda match: (-match.restaurant.rating, match.matching_dish.eta_minutes, match.restaurant.id)
     )
-    return results[:filters.limit]
+    return results[filters.offset:filters.offset + filters.limit]
 
 
 def get_menu(
     session: Session, profile: UserProfile, restaurant_id: str, filters: MenuFilters
 ) -> RestaurantMenu | None:
+    check_catalogue_allergens(profile, filters)
     restaurants = city_restaurants(session, profile.city)
-    restaurant = next((row for row in restaurants if row.id == restaurant_id), None)
+    restaurant = next((row for row in restaurants if row.id.casefold() == restaurant_id.strip().casefold()), None)
     destination = delivery_destination(profile, restaurants)
     if restaurant is None or destination is None:
         return None

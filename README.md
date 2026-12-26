@@ -201,6 +201,12 @@ Vite proxies `/api` to `http://127.0.0.1:8000` in development. Set `TWIGGY_DEV_A
 
 `POST /api/genie/chat` returns a complete reply, conversation ID, tool trace, and token usage. The web app uses `POST /api/genie/chat/stream` for live tool activity, cart updates, and discovery replies. Keep proxy buffering disabled for this event-stream route.
 
+## Discover restaurants
+
+Genie fetches broad restaurant requests through MCP and displays verified menu items with delivery-inclusive totals and estimated delivery times. A restaurant can match through one eligible vegetarian dish even when its menu also serves meat. Ask for more options to continue the same search. When there are no exact results, Genie can offer alternatives at a different spice level or delivery time while keeping diet, allergen, and budget limits.
+
+In **Preferences → Allergens**, use real ingredient names and leave the list empty only if you have no allergens to exclude. Older profiles with an unsupported label such as the API example `string` need a profile correction before Genie can verify dishes.
+
 ## Run the intent evaluations
 
 With a seeded API running and Groq configured, run the first 25 supplied intents from the repository root. Keep the three JSON files in `twiggy_genie_v1/` or use `--dataset-dir`. [Assignment dataset archive](https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip)

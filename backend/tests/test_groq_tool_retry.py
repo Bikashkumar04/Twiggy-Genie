@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 from groq import AsyncGroq, BadRequestError
-from mcp.types import ListToolsResult, Tool
+from mcp.types import CallToolResult, ListToolsResult, Tool
 
 from backend.app.genie.graph import run_turn
 
@@ -12,6 +12,7 @@ from backend.app.genie.graph import run_turn
 class GroqToolRetryTests(IsolatedAsyncioTestCase):
     async def run_with_responses(self, responses):
         mcp = AsyncMock()
+        mcp.call_tool.return_value = CallToolResult(content=[], structuredContent={"restaurants": []})
         mcp.list_tools.return_value = ListToolsResult(tools=[
             Tool(name="search_restaurants", description="Search", inputSchema={"type": "object"}),
         ])
@@ -50,3 +51,21 @@ class GroqToolRetryTests(IsolatedAsyncioTestCase):
                 (400, {"error": {"code": "model_decommissioned"}}),
             ]))
         self.assertEqual(len(self.requests), 1)
+
+    async def test_equivalent_catalogue_reads_call_mcp_only_once(self):
+        def completion(message, reason):
+            return 200, {"id": "test", "object": "chat.completion", "created": 0, "model": "test",
+                         "choices": [{"index": 0, "finish_reason": reason, "message": message}]}
+
+        def call(call_id, arguments):
+            return completion({"role": "assistant", "tool_calls": [
+                {"id": call_id, "type": "function", "function": {
+                    "name": "search_restaurants", "arguments": json.dumps(arguments),
+                }},
+            ]}, "tool_calls")
+
+        await self.run_with_responses(iter([
+            call("first", {}), call("second", {"query": "Find lunch", "min_rating": 0, "max_price": None}),
+            completion({"role": "assistant", "content": "No matches."}, "stop"),
+        ]))
+        self.mcp.call_tool.assert_awaited_once_with("search_restaurants", {"limit": 6})

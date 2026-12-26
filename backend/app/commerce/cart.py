@@ -7,13 +7,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.commerce.catalogue import city_restaurants
-from backend.app.commerce.eligibility import avoids_allergens, meets_diet
+from backend.app.commerce.eligibility import allergen_labels, avoids_allergens, meets_diet
 from backend.app.commerce.errors import CommerceError
 from backend.app.commerce.eta import delivery_destination, travel_minutes
 from backend.app.models import Cart, CartItem, Dish, Restaurant, UserProfile
-from backend.app.profiles import Budget
+from backend.app.commerce.pricing import DELIVERY_FEE_PAISE
+from backend.app.profiles import Allergen, Budget, Diet, normalize_city
 
-DELIVERY_FEE_PAISE = 3_000
 MAX_QUANTITY = 99
 
 
@@ -25,6 +25,10 @@ class CartEdit(BaseModel):
     quantity: int | None = Field(default=None, strict=True, ge=1, le=MAX_QUANTITY)
     replacement_dish_id: str | None = Field(default=None, min_length=1, max_length=20)
     max_total: Budget | None = None
+    diet: Diet | None = None
+    exclude_allergens: list[Allergen] = Field(default_factory=list, max_length=40)
+    max_eta_minutes: int | None = Field(default=None, ge=0)
+    min_spice: int | None = Field(default=None, ge=0, le=5)
 
     @model_validator(mode="after")
     def validate_operation(self) -> Self:
@@ -124,17 +128,21 @@ def get_cart_menu(
     return restaurant, dishes
 
 
-def validate_eligibility(profile: UserProfile, restaurant: Restaurant, dishes: list[Dish]) -> None:
-    if restaurant.city.casefold() != profile.city.casefold():
+def validate_eligibility(
+    profile: UserProfile, restaurant: Restaurant, dishes: list[Dish], edit: CartEdit | None = None
+) -> None:
+    if normalize_city(restaurant.city) != normalize_city(profile.city):
         raise CommerceError("restaurant_outside_city", "Restaurant is outside your city")
     if not restaurant.is_open:
         raise CommerceError("restaurant_closed", "Restaurant is closed")
-    allergens = set(profile.allergens)
+    allergens = allergen_labels([*profile.allergens, *(edit.exclude_allergens if edit else [])])
     for dish in dishes:
-        if not meets_diet(dish, profile.diet):
+        if not meets_diet(dish, profile.diet) or (edit and edit.diet and not meets_diet(dish, edit.diet)):
             raise CommerceError("diet_conflict", f"Dish {dish.id} conflicts with your diet")
         if not avoids_allergens(dish, allergens):
             raise CommerceError("allergen_conflict", f"Dish {dish.id} does not meet your allergen profile")
+        if edit and edit.min_spice is not None and dish.spice_level < edit.min_spice:
+            raise CommerceError("spice_conflict", f"Dish {dish.id} is milder than requested")
 
 
 def describe_cart(
@@ -145,6 +153,7 @@ def describe_cart(
     budget_limit_paise: int | None = None,
     *,
     validate: bool = False,
+    edit: CartEdit | None = None,
 ) -> CartView:
     budget = profile.budget_paise
     if budget_limit_paise is not None:
@@ -154,7 +163,7 @@ def describe_cart(
 
     restaurant, dishes = get_cart_menu(session, quantities, lock=validate)
     if validate:
-        validate_eligibility(profile, restaurant, dishes)
+        validate_eligibility(profile, restaurant, dishes, edit)
 
     lines = [
         CartLine(
@@ -174,6 +183,8 @@ def describe_cart(
     eta = None
     if destination is not None:
         eta = max(dish.prep_minutes for dish in dishes) + travel_minutes(restaurant, destination)
+    if validate and edit and edit.max_eta_minutes is not None and (eta is None or eta > edit.max_eta_minutes):
+        raise CommerceError("eta_exceeded", "The cart exceeds the requested delivery time")
     return CartView(
         version=version,
         budget_paise=budget,
@@ -206,11 +217,15 @@ def edit_cart(session: Session, user_id: UUID, edit: CartEdit) -> CartView:
         budget_limit = edit.max_total * 100
     if not quantities:
         budget_limit = None
-    requires_validation = edit.max_total is not None or any(
+    has_constraints = (
+        edit.max_total is not None or edit.diet is not None or bool(edit.exclude_allergens)
+        or edit.max_eta_minutes is not None or edit.min_spice is not None
+    )
+    requires_validation = (edit.operation != "remove" and has_constraints) or any(
         dish_id not in items or quantity > items[dish_id].quantity
         for dish_id, quantity in quantities.items()
     )
-    result = describe_cart(session, profile, quantities, version, budget_limit, validate=requires_validation)
+    result = describe_cart(session, profile, quantities, version, budget_limit, validate=requires_validation, edit=edit)
 
     if cart is None:
         cart = Cart(user_id=user_id, version=version, budget_limit_paise=budget_limit)

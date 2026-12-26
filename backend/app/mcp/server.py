@@ -13,7 +13,7 @@ from backend.app.commerce.errors import CommerceError
 from backend.app.config import Settings
 from backend.app.mcp.tools import run_commerce
 from backend.app.models import UserProfile
-from backend.app.profiles import Budget, Diet
+from backend.app.profiles import Allergen, Budget, Diet
 
 NonnegativeInt = Annotated[int, Field(ge=0)]
 SpiceLevel = Annotated[int, Field(ge=0, le=5)]
@@ -64,11 +64,14 @@ def create_mcp_server(settings: Settings) -> FastMCP:
         cuisine: catalogue.SearchText | None = None,
         min_rating: Annotated[float, Field(ge=0, le=5)] = 0,
         limit: Annotated[int, Field(ge=1, le=50)] = 20,
+        offset: NonnegativeInt = 0,
+        exclude_allergens: Annotated[list[Allergen], Field(max_length=40)] | None = None,
     ) -> SearchResults:
         """Find open restaurants in your city. Price filters use whole rupees."""
         filters = catalogue.SearchFilters(
             query=query, diet=diet, max_price=max_price, max_eta_minutes=max_eta_minutes,
             min_spice=min_spice, cuisine=cuisine, min_rating=min_rating, limit=limit,
+            offset=offset, exclude_allergens=exclude_allergens or [],
         )
         restaurants = await run_commerce(
             ctx, lambda session, profile: catalogue.search_restaurants(session, profile, filters)
@@ -84,11 +87,12 @@ def create_mcp_server(settings: Settings) -> FastMCP:
         max_price: NonnegativeInt | None = None,
         max_eta_minutes: NonnegativeInt | None = None,
         min_spice: SpiceLevel = 0,
+        exclude_allergens: Annotated[list[Allergen], Field(max_length=40)] | None = None,
     ) -> catalogue.RestaurantMenu:
         """Read a menu and its open status, using your profile's food constraints."""
         filters = catalogue.MenuFilters(
             query=query, diet=diet, max_price=max_price,
-            max_eta_minutes=max_eta_minutes, min_spice=min_spice,
+            max_eta_minutes=max_eta_minutes, min_spice=min_spice, exclude_allergens=exclude_allergens or [],
         )
 
         def read_menu(session: Session, profile: UserProfile) -> catalogue.RestaurantMenu:
@@ -107,11 +111,16 @@ def create_mcp_server(settings: Settings) -> FastMCP:
         operation: Literal["add", "set", "remove", "replace"] = "add",
         replacement_dish_id: DishOrRestaurantId | None = None,
         max_total: Budget | None = None,
+        diet: Diet | None = None,
+        exclude_allergens: Annotated[list[Allergen], Field(max_length=40)] | None = None,
+        max_eta_minutes: NonnegativeInt | None = None,
+        min_spice: SpiceLevel | None = None,
     ) -> cart.CartView:
         """Edit your cart. Use max_total in rupees, including delivery. A swap uses replacement_dish_id."""
         edit = cart.CartEdit(
             dish_id=dish_id, operation=operation, quantity=quantity,
-            replacement_dish_id=replacement_dish_id, max_total=max_total,
+            replacement_dish_id=replacement_dish_id, max_total=max_total, diet=diet,
+            exclude_allergens=exclude_allergens or [], max_eta_minutes=max_eta_minutes, min_spice=min_spice,
         )
         return await run_commerce(
             ctx, lambda session, profile: cart.edit_cart(session, profile.user_id, edit), write=True

@@ -111,6 +111,9 @@ class TurnState(TypedDict):
     cart: CartView | None
     catalogue_dish_ids: list[str]
     search_dish_ids: list[str]
+    catalogue_matches: list[dict] | None
+    search_arguments: dict | None
+    read_results: dict[str, dict]
 
 
 async def run_turn(
@@ -119,6 +122,7 @@ async def run_turn(
     mcp: GenieMcp,
     messages: list[dict],
     allowed_tools: set[str],
+    constraints: dict | None = None,
 ) -> TurnState:
     user_message = messages[-1]["content"]
     tools = [
@@ -146,7 +150,7 @@ async def run_turn(
                     raise
                 response = await groq.chat.completions.create(**request, temperature=0.2)
         except APIError:
-            if state["cart"] is not None:
+            if state["cart"] is not None or state["catalogue_matches"] is not None:
                 return {"reply": "Here is your current cart."}
             raise
         message = response.choices[0].message
@@ -164,6 +168,9 @@ async def run_turn(
         cart = state["cart"]
         known_dishes = set(state["catalogue_dish_ids"])
         search_matches = set(state["search_dish_ids"])
+        catalogue_matches = state["catalogue_matches"]
+        search_arguments = state["search_arguments"]
+        read_results = dict(state["read_results"])
         for call in messages[-1]["tool_calls"]:
             name = call["function"]["name"]
             try:
@@ -173,9 +180,23 @@ async def run_turn(
             if name not in tool_names or not isinstance(arguments, dict):
                 payload, ok = {"error": "Tool unavailable or invalid arguments"}, False
             else:
-                apply_user_constraints(name, arguments, user_message)
+                apply_user_constraints(name, arguments, user_message, previous=constraints)
                 if name == "search_restaurants" and isinstance(arguments.get("limit", 6), int):
                     arguments["limit"] = min(arguments.get("limit", 6), 6)
+                arguments = {key: value for key, value in arguments.items() if value is not None}
+                if name in DISCOVERY_TOOLS and isinstance(arguments.get("query"), str):
+                    query = " ".join(arguments["query"].casefold().split())
+                    if not query or query == " ".join(user_message.casefold().split()):
+                        arguments.pop("query")
+                    else:
+                        arguments["query"] = query
+                for field, default in {"min_rating": 0, "offset": 0, "min_spice": 0, "exclude_allergens": []}.items():
+                    if arguments.get(field) == default:
+                        arguments.pop(field)
+                key = json.dumps([name, arguments], sort_keys=True)
+                if name in DISCOVERY_TOOLS | {"view_cart"} and key in read_results:
+                    messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(read_results[key])})
+                    continue
                 result = await mcp.call_tool(name, arguments)
                 ok = not result.isError
                 payload = result.structuredContent or {"message": " ".join(
@@ -183,16 +204,28 @@ async def run_turn(
                 )}
                 if ok and name in {"view_cart", "add_to_cart"}:
                     cart = CartView.model_validate(payload)
+                    if name == "add_to_cart":
+                        read_results.clear()
+                if name in DISCOVERY_TOOLS | {"view_cart"}:
+                    read_results[key] = payload
                 if ok:
                     found = catalogue_dish_ids(name, payload)
                     known_dishes.update(found)
                     if name == "search_restaurants":
                         search_matches = found
+                        catalogue_matches = payload["restaurants"]
+                        search_arguments = arguments
+                    if name == "get_menu":
+                        catalogue_matches = [
+                            {"restaurant": payload["restaurant"], "matching_dish": dish}
+                            for dish in payload["dishes"][:5] if payload["restaurant"]["is_open"]
+                        ]
             events.append(ToolEvent(name=name, ok=ok))
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": json.dumps(payload)})
         return {
             "messages": messages, "events": events, "rounds": state["rounds"] + 1,
             "cart": cart, "catalogue_dish_ids": sorted(known_dishes), "search_dish_ids": sorted(search_matches),
+            "catalogue_matches": catalogue_matches, "search_arguments": search_arguments, "read_results": read_results,
         }
 
     def next_step(state: TurnState) -> str:
@@ -209,4 +242,5 @@ async def run_turn(
     return await graph.compile().ainvoke({
         "messages": messages, "events": [], "rounds": 0, "reply": "", "input_tokens": 0, "output_tokens": 0,
         "cart": None, "catalogue_dish_ids": [], "search_dish_ids": [],
+        "catalogue_matches": None, "search_arguments": None, "read_results": {},
     })

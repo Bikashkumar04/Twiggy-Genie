@@ -38,7 +38,7 @@ def conversation_context(conversation: Conversation) -> list[dict]:
         entry for turn in recent[:-1] for entry in turn
         if entry["role"] in ("user", "assistant") and not entry.get("tool_calls")
     ]
-    return [*context, *recent[-1]]
+    return [*context, *(entry for entry in recent[-1] if entry["role"] in ("user", "assistant", "tool"))]
 
 
 def save_turn(conversation: Conversation, entries: list[dict]) -> None:

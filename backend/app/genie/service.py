@@ -8,18 +8,24 @@ from pydantic import BaseModel, StringConstraints, model_validator
 from sqlalchemy.orm import Session
 
 from backend.app.commerce.cart import CartView
+from backend.app.commerce.catalogue import RestaurantMatch
+from backend.app.commerce.eligibility import CATALOGUE_ALLERGENS, allergen_labels
 from backend.app.commerce.errors import CommerceError
 from backend.app.config import GenieSettings
 from backend.app.genie.approval import (
     HIGH_VALUE_YES, NO, PREVIEW, UNSURE, YES, ApprovalStage, PendingApproval,
     approve_preview, create_preview, normalized_choice, quote_message,
 )
-from backend.app.genie.cart_changes import try_milder_swap
+from backend.app.genie.cart_changes import try_milder_swap, try_quantity_change
 from backend.app.genie.conversations import conversation_context, lock_conversation, save_turn
-from backend.app.genie.discovery import UNVERIFIED_CART_CLAIM, apply_user_constraints, single_order_choice
+from backend.app.genie.discovery import (
+    MORE, NAMED_RECOMMENDATION, VAGUE, apply_user_constraints, is_simple_discovery, merge_constraints,
+    requested_constraints, single_order_choice,
+)
 from backend.app.genie.graph import CHAT_TOOLS, SYSTEM_PROMPT, GenieReply, ToolEvent, Usage, run_turn
 from backend.app.genie.groq_errors import is_tool_call_failure, provider_error_body
 from backend.app.genie.mcp_client import Emit, GenieMcp, connect_mcp
+from backend.app.genie.recommendations import browse, discovery_context, render_matches
 from backend.app.models import Conversation, UserProfile
 
 logger = logging.getLogger(__name__)
@@ -42,7 +48,32 @@ async def run_model_turn(
     client: GenieMcp, settings: GenieSettings, profile: UserProfile,
     conversation: Conversation, entry: dict, reply: GenieReply, emit: Emit | None,
 ) -> list[dict]:
-    change = await try_milder_swap(client, entry["content"])
+    message = entry["content"]
+    previous, page = discovery_context(conversation)
+    constraints = merge_constraints(previous, requested_constraints(message))
+    if allergen_labels(profile.allergens or []) - CATALOGUE_ALLERGENS:
+        reply.message = (
+            "Your saved profile contains an allergen the catalogue can’t verify. "
+            "Check the Allergens field in Preferences and correct any placeholder or typo before searching."
+        )
+        return [entry]
+    if set(constraints.get("exclude_allergens", [])) - CATALOGUE_ALLERGENS:
+        reply.message = "The catalogue can’t verify the requested allergen. Which ingredient would you like me to check?"
+        return [entry]
+
+    vague = VAGUE.fullmatch(message)
+    if vague and not constraints:
+        reply.message = "What kind of food are you in the mood for?"
+        return [entry]
+    if vague or MORE.fullmatch(message) or NAMED_RECOMMENDATION.fullmatch(message) or is_simple_discovery(message):
+        state = await browse(client, message, previous, page, reply)
+        if emit:
+            emit("delta", {"text": reply.message})
+        return [entry, {"role": "genie_discovery", "page": state}] if state else [entry]
+
+    change = await try_quantity_change(client, message, constraints)
+    if change is None:
+        change = await try_milder_swap(client, message, constraints)
     if change is not None:
         reply.message, reply.tools, reply.cart = change.reply, change.events, change.cart
         return [entry]
@@ -59,65 +90,53 @@ async def run_model_turn(
         *conversation_context(conversation),
     ]
     async with AsyncGroq(api_key=settings.groq_api_key.get_secret_value(), timeout=20, max_retries=0) as groq:
-        result = await run_turn(groq, settings.groq_model, client, [*messages, entry], CHAT_TOOLS)
-        reply.message = result["reply"] or "Could you narrow down what you’d like?"
+        result = await run_turn(groq, settings.groq_model, client, [*messages, entry], CHAT_TOOLS, constraints)
         reply.tools, reply.cart = result["events"], result["cart"]
         reply.catalogue_dish_ids = result["catalogue_dish_ids"]
         reply.usage = Usage(input_tokens=result["input_tokens"], output_tokens=result["output_tokens"])
         if not any(event.name == "add_to_cart" and event.ok for event in reply.tools):
-            selected = single_order_choice(entry["content"], result["search_dish_ids"])
+            selected = single_order_choice(message, result["search_dish_ids"])
             if selected:
-                await add_verified_match(client, selected, entry["content"], reply)
-            if not any(event.name == "add_to_cart" and event.ok for event in reply.tools):
-                if UNVERIFIED_CART_CLAIM.search(reply.message):
-                    reply.message = "Which dish would you like me to add to your cart?"
-                elif emit and any(event.ok for event in reply.tools):
-                    await stream_answer(groq, settings.groq_model, result["messages"], reply, emit)
+                await add_verified_match(client, selected, message, reply, constraints)
+
+    if any(event.name == "add_to_cart" and event.ok for event in reply.tools):
+        reply.message = "I updated your cart."
+    elif result["catalogue_matches"]:
+        matches = [RestaurantMatch.model_validate(row) for row in result["catalogue_matches"]]
+        reply.message = render_matches(matches, "Here are the options I could verify:")
+        reply.catalogue_dish_ids = [match.matching_dish.id for match in matches]
+        if emit:
+            emit("delta", {"text": reply.message})
+    elif result["catalogue_matches"] == []:
+        reply.message = "I found no verified matches. Would you like to try a different dish or cuisine?"
+    elif reply.tools:
+        reply.message = "I couldn’t verify a match or complete that cart edit within your current preferences."
+    else:
+        reply.message = "What kind of food would you like me to look for?"
     entries = result["messages"][len(messages):]
     if entries[-1]["role"] == "assistant":
         entries.pop()
+    if result["search_arguments"] is not None:
+        search = result["search_arguments"]
+        count = len(result["search_dish_ids"])
+        entries.append({"role": "genie_discovery", "page": {
+            "arguments": search | {"offset": search.get("offset", 0) + count},
+            "exhausted": count < search.get("limit", 20), "constraints": constraints,
+        }})
     return entries
 
 
-async def add_verified_match(client: GenieMcp, dish_id: str, message: str, reply: GenieReply) -> None:
+async def add_verified_match(client: GenieMcp, dish_id: str, message: str, reply: GenieReply, constraints: dict) -> None:
     result = await client.call_tool("view_cart", {})
     reply.tools.append(ToolEvent(name="view_cart", ok=not result.isError))
     if result.isError or not result.structuredContent or result.structuredContent["items"]:
         return
     arguments = {"dish_id": dish_id}
-    apply_user_constraints("add_to_cart", arguments, message)
+    apply_user_constraints("add_to_cart", arguments, message, previous=constraints)
     added = await client.call_tool("add_to_cart", arguments)
     reply.tools.append(ToolEvent(name="add_to_cart", ok=not added.isError))
     if not added.isError:
         reply.cart = CartView.model_validate(added.structuredContent)
-
-
-async def stream_answer(
-    groq: AsyncGroq, model: str, messages: list[dict], reply: GenieReply, emit: Emit
-) -> None:
-    # The planning pass can use tools. This reply pass only reads its completed context.
-    if messages[-1]["role"] != "assistant" or messages[-1].get("tool_calls"):
-        return
-    pieces = []
-    try:
-        stream = await groq.chat.completions.create(
-            model=model, messages=messages[:-1], max_completion_tokens=500,
-            stream=True,
-        )
-        async with stream:
-            async for chunk in stream:
-                usage = chunk.usage or getattr(chunk.x_groq, "usage", None)
-                if usage:
-                    reply.usage.input_tokens += usage.prompt_tokens
-                    reply.usage.output_tokens += usage.completion_tokens
-                if chunk.choices and chunk.choices[0].delta.content:
-                    text = chunk.choices[0].delta.content
-                    pieces.append(text)
-                    emit("delta", {"text": text})
-    except APIError:
-        return
-    if pieces:
-        reply.message = "".join(pieces).strip() or reply.message
 
 
 async def handle_turn(
@@ -208,6 +227,12 @@ async def chat_turn(
         reply.approval_stage = pending.stage
         reply.cart = pending.preview.cart
     conversation.pending_approval = pending.model_dump(mode="json") if pending else None
+    previous, page = discovery_context(conversation)
+    constraints = merge_constraints(previous, requested_constraints(data.message))
+    if constraints:
+        entries.append({"role": "genie_constraints", "constraints": constraints})
+    if page and not any(entry["role"] == "genie_discovery" for entry in entries):
+        entries.append({"role": "genie_discovery", "page": page})
     save_turn(conversation, [*entries, {"role": "assistant", "content": reply.message}])
     session.add(conversation)
     session.commit()

@@ -21,6 +21,16 @@ ALLERGEN_ALIASES = {
 }
 
 
+def normalize_allergen(value: str) -> tuple[str, ...]:
+    name = "_".join(value.casefold().replace("-", " ").replace("_", " ").split())
+    return ALLERGEN_ALIASES.get(name, (name,))
+
+
+def normalize_city(value: str) -> str:
+    city = " ".join(value.casefold().split())
+    return "bengaluru" if city == "bangalore" else city
+
+
 class FoodPreferences(BaseModel):
     city: City
     diet: Diet
@@ -32,10 +42,12 @@ class FoodPreferences(BaseModel):
     def normalize_allergens(cls, values: list[str]) -> list[str]:
         normalized = set()
         for value in values:
-            name = "_".join(value.lower().replace("-", " ").replace("_", " ").split())
-            if not name:
+            labels = normalize_allergen(value)
+            if labels == ("",):
                 raise ValueError("Allergen names must contain text")
-            normalized.update(ALLERGEN_ALIASES.get(name, (name,)))
+            if labels == ("string",):
+                raise ValueError("Replace the example allergen 'string' with an actual allergen, or leave the list empty")
+            normalized.update(labels)
         return sorted(normalized)
 
 
