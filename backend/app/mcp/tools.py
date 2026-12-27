@@ -8,9 +8,22 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from backend.app.commerce.errors import CommerceError
+from backend.app.commerce.dietary import GRANT_META, OrderDietPolicy, read_grant
 from backend.app.models import UserProfile
 
 Result = TypeVar("Result")
+
+
+def dietary_policy(ctx: Context) -> OrderDietPolicy | None:
+    request = cast(Request, ctx.request_context.request)
+    metadata = ctx.request_context.meta
+    value = metadata.model_dump().get(GRANT_META) if metadata is not None else None
+    if value is None:
+        return None
+    try:
+        return read_grant(value, request.state.twiggy_user_id, request.state.twiggy_auth_settings)
+    except CommerceError as error:
+        raise ToolError(f"{error.code}: {error}") from error
 
 
 async def run_commerce(

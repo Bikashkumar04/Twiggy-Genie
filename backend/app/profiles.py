@@ -19,6 +19,15 @@ ALLERGEN_ALIASES = {
     "soya": ("soy",),
     "tree_nuts": ("tree_nut",),
 }
+SUPPORTED_CITIES = ("Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune")
+ADDRESS_PLACEHOLDERS = {"string", "address", "your address", "your delivery address", "delivery address", "n/a", "none", "null"}
+
+
+def valid_address(value: str | None) -> bool:
+    if not value:
+        return False
+    parts = [part.strip().casefold() for part in value.split(",")]
+    return len(value.strip()) >= 3 and bool(parts[0]) and parts[0] not in ADDRESS_PLACEHOLDERS and any(char.isalpha() for char in value)
 
 
 def normalize_allergen(value: str) -> tuple[str, ...]:
@@ -28,7 +37,10 @@ def normalize_allergen(value: str) -> tuple[str, ...]:
 
 def normalize_city(value: str) -> str:
     city = " ".join(value.casefold().split())
-    return "bengaluru" if city == "bangalore" else city
+    return {
+        "bangalore": "bengaluru", "new delhi": "delhi", "bombay": "mumbai",
+        "poona": "pune", "madras": "chennai",
+    }.get(city, city)
 
 
 class FoodPreferences(BaseModel):
@@ -56,6 +68,22 @@ class DeliveryProfile(FoodPreferences):
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
 
+    @field_validator("address")
+    @classmethod
+    def require_real_address(cls, value: str) -> str:
+        if not valid_address(value):
+            raise ValueError("Enter your complete delivery address")
+        return value
+
+    @field_validator("city")
+    @classmethod
+    def require_supported_city(cls, value: str) -> str:
+        city = normalize_city(value)
+        for supported in SUPPORTED_CITIES:
+            if city == supported.casefold():
+                return supported
+        raise ValueError("Delivery is unavailable in this city. Choose a supported delivery city")
+
     @model_validator(mode="after")
     def require_coordinate_pair(self) -> Self:
         if (self.latitude is None) != (self.longitude is None):
@@ -75,15 +103,16 @@ class ProfileResponse(BaseModel):
 
     @classmethod
     def from_record(cls, profile: UserProfile) -> Self:
+        address_confirmed = valid_address(profile.address)
         return cls(
             user_id=profile.user_id,
             city=profile.city,
             diet=profile.diet,
             allergens=profile.allergens,
             budget=profile.budget_paise // 100,
-            address=profile.address,
-            latitude=profile.latitude,
-            longitude=profile.longitude,
+            address=profile.address if address_confirmed else None,
+            latitude=profile.latitude if address_confirmed else None,
+            longitude=profile.longitude if address_confirmed else None,
         )
 
 

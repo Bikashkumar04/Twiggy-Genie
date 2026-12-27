@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     mcp_allowed_hosts: str = ""
     mcp_allowed_origins: str = ""
     render_external_hostname: str = ""
+    order_simulator_in_api: bool = True
 
     @model_validator(mode="after")
     def validate_database_settings(self) -> Self:
@@ -70,3 +71,11 @@ class GenieSettings(BaseSettings):
     groq_model: str = "openai/gpt-oss-20b"
     genie_mcp_url: str = "http://127.0.0.1:8000/mcp"
     genie_static_dir: Path | None = None
+    geocoder_base_url: str | None = None
+
+
+class DeliverySettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
+
+    delivery_speed_kph: float = Field(default=25, gt=0, le=150)
+    delivery_pickup_minutes: int = Field(default=5, ge=0, le=120)

@@ -7,7 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.commerce.catalogue import city_restaurants
-from backend.app.commerce.eligibility import allergen_labels, avoids_allergens, meets_diet
+from backend.app.commerce.dietary import OrderDietPolicy, matches_policy, stricter_policy, validate_cart_policy
+from backend.app.commerce.eligibility import allergen_labels, avoids_allergens
 from backend.app.commerce.errors import CommerceError
 from backend.app.commerce.eta import delivery_destination, travel_minutes
 from backend.app.models import Cart, CartItem, Dish, Restaurant, UserProfile
@@ -17,18 +18,23 @@ from backend.app.profiles import Allergen, Budget, Diet, normalize_city
 MAX_QUANTITY = 99
 
 
-class CartEdit(BaseModel):
+class CartConstraints(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    operation: Literal["add", "set", "remove", "replace"] = "add"
-    dish_id: str = Field(min_length=1, max_length=20)
-    quantity: int | None = Field(default=None, strict=True, ge=1, le=MAX_QUANTITY)
-    replacement_dish_id: str | None = Field(default=None, min_length=1, max_length=20)
     max_total: Budget | None = None
+    max_item_price: Budget | None = None
     diet: Diet | None = None
     exclude_allergens: list[Allergen] = Field(default_factory=list, max_length=40)
     max_eta_minutes: int | None = Field(default=None, ge=0)
     min_spice: int | None = Field(default=None, ge=0, le=5)
+    max_spice: int | None = Field(default=None, ge=0, le=5)
+
+
+class CartEdit(CartConstraints):
+    operation: Literal["add", "set", "remove", "replace"] = "add"
+    dish_id: str = Field(min_length=1, max_length=20)
+    quantity: int | None = Field(default=None, strict=True, ge=1, le=MAX_QUANTITY)
+    replacement_dish_id: str | None = Field(default=None, min_length=1, max_length=20)
 
     @model_validator(mode="after")
     def validate_operation(self) -> Self:
@@ -64,6 +70,7 @@ class CartView(BaseModel):
     delivery_fee_paise: int = 0
     total_paise: int = 0
     eta_minutes: int | None = None
+    dietary_order: OrderDietPolicy | None = None
 
 
 def lock_profile(session: Session, user_id: UUID) -> UserProfile:
@@ -129,20 +136,32 @@ def get_cart_menu(
 
 
 def validate_eligibility(
-    profile: UserProfile, restaurant: Restaurant, dishes: list[Dish], edit: CartEdit | None = None
+    profile: UserProfile, restaurant: Restaurant, dishes: list[Dish], edit: CartConstraints | None = None,
+    policy: OrderDietPolicy | None = None,
 ) -> None:
     if normalize_city(restaurant.city) != normalize_city(profile.city):
         raise CommerceError("restaurant_outside_city", "Restaurant is outside your city")
     if not restaurant.is_open:
         raise CommerceError("restaurant_closed", "Restaurant is closed")
-    allergens = allergen_labels([*profile.allergens, *(edit.exclude_allergens if edit else [])])
+    allergens = allergen_labels([*profile.allergens, *(edit.exclude_allergens if edit else []), *(policy.allergens if policy else [])])
     for dish in dishes:
-        if not meets_diet(dish, profile.diet) or (edit and edit.diet and not meets_diet(dish, edit.diet)):
+        if not matches_policy(dish, profile.diet, edit.diet if edit else None, policy):
             raise CommerceError("diet_conflict", f"Dish {dish.id} conflicts with your diet")
         if not avoids_allergens(dish, allergens):
             raise CommerceError("allergen_conflict", f"Dish {dish.id} does not meet your allergen profile")
         if edit and edit.min_spice is not None and dish.spice_level < edit.min_spice:
             raise CommerceError("spice_conflict", f"Dish {dish.id} is milder than requested")
+        if edit and edit.max_spice is not None and dish.spice_level > edit.max_spice:
+            raise CommerceError("spice_conflict", f"Dish {dish.id} is spicier than requested")
+        if edit and edit.max_item_price is not None and dish.price_paise > edit.max_item_price * 100:
+            raise CommerceError("item_budget_exceeded", f"Dish {dish.id} exceeds the per-dish budget")
+        if policy:
+            if policy.max_item_price_paise is not None and dish.price_paise > policy.max_item_price_paise:
+                raise CommerceError("item_budget_exceeded", f"Dish {dish.id} exceeds the per-dish budget")
+            if (policy.min_spice is not None and dish.spice_level < policy.min_spice) or (
+                policy.max_spice is not None and dish.spice_level > policy.max_spice
+            ):
+                raise CommerceError("spice_conflict", f"Dish {dish.id} conflicts with the order's spice limits")
 
 
 def describe_cart(
@@ -153,17 +172,20 @@ def describe_cart(
     budget_limit_paise: int | None = None,
     *,
     validate: bool = False,
-    edit: CartEdit | None = None,
+    edit: CartConstraints | None = None,
+    policy: OrderDietPolicy | None = None,
 ) -> CartView:
     budget = profile.budget_paise
     if budget_limit_paise is not None:
-        budget = min(budget, budget_limit_paise)
+        budget = budget_limit_paise
+    if policy and policy.budget_paise is not None:
+        budget = min(budget, policy.budget_paise)
     if not quantities:
         return CartView(version=version, budget_paise=budget)
 
     restaurant, dishes = get_cart_menu(session, quantities, lock=validate)
     if validate:
-        validate_eligibility(profile, restaurant, dishes, edit)
+        validate_eligibility(profile, restaurant, dishes, edit, policy)
 
     lines = [
         CartLine(
@@ -178,12 +200,17 @@ def describe_cart(
     subtotal = sum(line.subtotal_paise for line in lines)
     total = subtotal + DELIVERY_FEE_PAISE
     if validate and total > budget:
-        raise CommerceError("budget_exceeded", "The total including delivery exceeds the budget")
+        raise CommerceError(
+            "budget_exceeded",
+            f"The total including delivery exceeds the budget by ₹{(total - budget) / 100:,.2f}. Try a smaller quantity or a lower-priced dish.",
+        )
     destination = delivery_destination(profile, city_restaurants(session, profile.city))
     eta = None
     if destination is not None:
         eta = max(dish.prep_minutes for dish in dishes) + travel_minutes(restaurant, destination)
     if validate and edit and edit.max_eta_minutes is not None and (eta is None or eta > edit.max_eta_minutes):
+        raise CommerceError("eta_exceeded", "The cart exceeds the requested delivery time")
+    if validate and policy and policy.max_eta_minutes is not None and (eta is None or eta > policy.max_eta_minutes):
         raise CommerceError("eta_exceeded", "The cart exceeds the requested delivery time")
     return CartView(
         version=version,
@@ -195,6 +222,7 @@ def describe_cart(
         delivery_fee_paise=DELIVERY_FEE_PAISE,
         total_paise=total,
         eta_minutes=eta,
+        dietary_order=policy,
     )
 
 
@@ -203,37 +231,55 @@ def view_cart(session: Session, profile: UserProfile) -> CartView:
     if cart is None:
         return CartView(version=0, budget_paise=profile.budget_paise)
     quantities = {dish_id: item.quantity for dish_id, item in load_cart_items(session, cart.user_id).items()}
-    return describe_cart(session, profile, quantities, cart.version, cart.budget_limit_paise)
+    return describe_cart(session, profile, quantities, cart.version, cart.budget_limit_paise, policy=stored_policy(cart))
 
 
-def edit_cart(session: Session, user_id: UUID, edit: CartEdit) -> CartView:
+def stored_policy(cart: Cart | None) -> OrderDietPolicy | None:
+    return OrderDietPolicy.model_validate(cart.dietary_order) if cart is not None and cart.dietary_order else None
+
+
+def edit_cart(session: Session, user_id: UUID, edit: CartEdit, policy: OrderDietPolicy | None = None) -> CartView:
     profile = lock_profile(session, user_id)
     cart = session.get(Cart, user_id, with_for_update=True)
     items = load_cart_items(session, user_id) if cart is not None else {}
     quantities = proposed_quantities(items, edit)
+    stored = stored_policy(cart)
+    if edit.operation == "remove":
+        policy = stored
+    else:
+        if items:
+            validate_cart_policy(stored, policy)
+        if policy:
+            policy = stricter_policy(stored, policy)
     version = (cart.version if cart else 0) + 1
     budget_limit = cart.budget_limit_paise if cart else None
     if edit.max_total is not None:
         budget_limit = edit.max_total * 100
     if not quantities:
         budget_limit = None
-    has_constraints = (
-        edit.max_total is not None or edit.diet is not None or bool(edit.exclude_allergens)
-        or edit.max_eta_minutes is not None or edit.min_spice is not None
-    )
-    requires_validation = (edit.operation != "remove" and has_constraints) or any(
+        policy = None
+    requires_validation = any(
         dish_id not in items or quantity > items[dish_id].quantity
         for dish_id, quantity in quantities.items()
     )
-    result = describe_cart(session, profile, quantities, version, budget_limit, validate=requires_validation, edit=edit)
+    result = describe_cart(session, profile, quantities, version, budget_limit, validate=requires_validation, edit=edit, policy=policy)
+    save_cart_contents(session, user_id, cart, items, quantities, version, budget_limit, policy)
+    return result
 
+
+def save_cart_contents(
+    session: Session, user_id: UUID, cart: Cart | None, items: dict[str, CartItem],
+    quantities: dict[str, int], version: int, budget_limit: int | None, policy: OrderDietPolicy | None = None,
+) -> None:
+    dietary_order = policy.model_dump(mode="json") if policy else None
     if cart is None:
-        cart = Cart(user_id=user_id, version=version, budget_limit_paise=budget_limit)
+        cart = Cart(user_id=user_id, version=version, budget_limit_paise=budget_limit, dietary_order=dietary_order)
         session.add(cart)
         session.flush()
     else:
         cart.version = version
         cart.budget_limit_paise = budget_limit
+        cart.dietary_order = dietary_order
     for dish_id, item in items.items():
         if dish_id in quantities:
             item.quantity = quantities[dish_id]
@@ -241,4 +287,3 @@ def edit_cart(session: Session, user_id: UUID, edit: CartEdit) -> CartView:
             session.delete(item)
     for dish_id in quantities.keys() - items.keys():
         session.add(CartItem(user_id=user_id, dish_id=dish_id, quantity=quantities[dish_id]))
-    return result

@@ -33,4 +33,5 @@ class MCPTransport:
 
         connection.state.twiggy_user_id = user_id
         connection.state.twiggy_database = state.database
+        connection.state.twiggy_auth_settings = state.auth_settings
         await state.mcp_http_app(scope, receive, send)

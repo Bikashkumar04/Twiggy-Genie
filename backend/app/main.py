@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 import logging
 
@@ -5,9 +6,10 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.routing import Route
+from mcp.types import ListToolsResult
 
 from backend.app.api.cart import router as cart_router
 from backend.app.api.catalogue import router as catalogue_router
@@ -20,8 +22,23 @@ from backend.app.config import AuthSettings, GenieSettings, Settings
 from backend.app.db import create_database_engine
 from backend.app.mcp.server import create_mcp_server
 from backend.app.mcp.transport import MCPTransport
+from backend.app.simulator.worker import advance_batch
 
 logger = logging.getLogger(__name__)
+
+
+async def simulate_orders(engine: Engine, stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        interval = 1
+        try:
+            await asyncio.to_thread(advance_batch, engine)
+        except SQLAlchemyError as error:
+            logger.warning("Order simulator will retry (%s)", type(error).__name__)
+            interval = 5
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+        except TimeoutError:
+            pass
 
 
 @asynccontextmanager
@@ -34,9 +51,17 @@ async def lifespan(app: FastAPI):
     app.state.database = engine
     try:
         mcp_server = create_mcp_server(settings)
+        app.state.genie_tools = ListToolsResult(tools=await mcp_server.list_tools())
         app.state.mcp_http_app = mcp_server.streamable_http_app()
         async with mcp_server.session_manager.run():
-            yield
+            stop = asyncio.Event()
+            simulator = asyncio.create_task(simulate_orders(engine, stop)) if settings.order_simulator_in_api else None
+            try:
+                yield
+            finally:
+                stop.set()
+                if simulator is not None:
+                    await simulator
     finally:
         engine.dispose()
 

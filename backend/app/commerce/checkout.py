@@ -6,27 +6,21 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from backend.app.commerce.cart import CartView, describe_cart, load_cart_items, lock_profile
+from backend.app.commerce.cart import CartConstraints, CartView, describe_cart, load_cart_items, lock_profile, stored_policy
+from backend.app.commerce.dietary import OrderDietPolicy, stricter_policy, validate_cart_policy
 from backend.app.commerce.errors import CommerceError
-from backend.app.commerce.orders import ACCEPTANCE_DELAY, OrderStatus, record_status
+from backend.app.commerce.orders import ACCEPTANCE_DELAY, DeliveryDetails, OrderStatus, record_status
 from backend.app.models import Cart, CartItem, Order, OrderConfirmation, OrderItem, UserProfile
+from backend.app.profiles import valid_address
 
 CONFIRMATION_LIFETIME = timedelta(minutes=5)
 HIGH_VALUE_THRESHOLD_PAISE = 200_000
 
 
-class DeliveryDetails(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    city: str
-    address: str | None
-    latitude: float | None
-    longitude: float | None
-
-
 class CheckoutQuote(BaseModel):
     cart: CartView
     delivery: DeliveryDetails
+    constraints: CartConstraints | None = None
 
 
 class OrderPreview(BaseModel):
@@ -68,21 +62,33 @@ def lock_checkout_cart(session: Session, user_id: UUID) -> tuple[UserProfile, Ca
     return profile, cart
 
 
-def quote_cart(session: Session, profile: UserProfile, cart: Cart) -> CheckoutQuote:
+def quote_cart(
+    session: Session, profile: UserProfile, cart: Cart, constraints: CartConstraints | None = None,
+    policy: OrderDietPolicy | None = None,
+) -> CheckoutQuote:
+    if profile.address is not None and not valid_address(profile.address):
+        raise CommerceError("invalid_delivery_address", "Confirm your delivery address before checkout")
     quantities = {
         dish_id: item.quantity for dish_id, item in load_cart_items(session, cart.user_id).items()
     }
     if not quantities:
         raise CommerceError("empty_cart", "Add a dish before checking out")
-    cart_view = describe_cart(
-        session, profile, quantities, cart.version, cart.budget_limit_paise, validate=True
-    )
-    return CheckoutQuote(cart=cart_view, delivery=DeliveryDetails.model_validate(profile))
+    stored = stored_policy(cart)
+    validate_cart_policy(stored, policy)
+    if policy is not None:
+        policy = stricter_policy(stored, policy)
+    budget_limit = cart.budget_limit_paise
+    if constraints and constraints.max_total is not None:
+        budget_limit = constraints.max_total * 100
+    cart_view = describe_cart(session, profile, quantities, cart.version, budget_limit, validate=True, edit=constraints, policy=policy)
+    return CheckoutQuote(cart=cart_view, delivery=DeliveryDetails.model_validate(profile), constraints=constraints)
 
 
-def preview_order(session: Session, user_id: UUID) -> OrderPreview:
+def preview_order(
+    session: Session, user_id: UUID, constraints: CartConstraints | None = None, policy: OrderDietPolicy | None = None,
+) -> OrderPreview:
     profile, cart = lock_checkout_cart(session, user_id)
-    quote = quote_cart(session, profile, cart)
+    quote = quote_cart(session, profile, cart, constraints, policy)
     confirmation_id = uuid4()
     expires_at = datetime.now(timezone.utc) + CONFIRMATION_LIFETIME
     session.add(
@@ -150,7 +156,7 @@ def create_order_snapshot(
 
 
 def place_order(
-    session: Session, user_id: UUID, data: PlaceOrder
+    session: Session, user_id: UUID, data: PlaceOrder, policy: OrderDietPolicy | None = None,
 ) -> PlacedOrder | AdditionalConfirmation:
     profile, cart = lock_checkout_cart(session, user_id)
     confirmation = get_confirmation(session, user_id, data.confirmation_id)
@@ -158,8 +164,9 @@ def place_order(
         raise CommerceError("confirmation_expired", "Preview the order again")
     if confirmation.cart_version != cart.version:
         raise CommerceError("confirmation_stale", "The cart changed. Preview the order again")
-    quote = quote_cart(session, profile, cart)
-    if quote.model_dump(mode="json") != confirmation.quote:
+    saved_quote = CheckoutQuote.model_validate(confirmation.quote)
+    quote = quote_cart(session, profile, cart, saved_quote.constraints, policy)
+    if quote != saved_quote:
         raise CommerceError("quote_changed", "The quote changed. Preview the order again")
     now = datetime.now(timezone.utc)
     if confirmation.expires_at <= now:
@@ -185,6 +192,7 @@ def place_order(
     session.execute(delete(CartItem).where(CartItem.user_id == user_id))
     cart.version += 1
     cart.budget_limit_paise = None
+    cart.dietary_order = None
     return PlacedOrder(
         order_id=order.id, restaurant_id=order.restaurant_id, total_paise=order.total_paise,
         eta_minutes=order.eta_minutes, placed_at=order.placed_at,

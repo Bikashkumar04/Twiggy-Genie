@@ -1,27 +1,18 @@
 import argparse
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from time import sleep
 
-from sqlalchemy import select
+from sqlalchemy import Engine, select
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
-from backend.app.commerce.orders import OrderStatus, record_status
+from backend.app.commerce.orders import TRANSITIONS, advance_order
 from backend.app.config import Settings
 from backend.app.db import create_database_engine
 from backend.app.models import Order
 
 logger = logging.getLogger(__name__)
-
-# Each delay is the time the order spends in the status it is about to enter.
-TRANSITIONS = {
-    OrderStatus.PLACED: (OrderStatus.ACCEPTED, timedelta(seconds=8)),
-    OrderStatus.ACCEPTED: (OrderStatus.PREPARING, timedelta(seconds=20)),
-    OrderStatus.PREPARING: (OrderStatus.OUT_FOR_DELIVERY, timedelta(seconds=15)),
-    OrderStatus.OUT_FOR_DELIVERY: (OrderStatus.DELIVERED, None),
-}
-
 
 def advance_due_orders(session: Session, now: datetime, limit: int = 100) -> int:
     statement = (
@@ -33,12 +24,13 @@ def advance_due_orders(session: Session, now: datetime, limit: int = 100) -> int
     )
     orders = list(session.scalars(statement))
     for order in orders:
-        deadline = order.next_transition_at
-        assert deadline is not None
-        status, delay = TRANSITIONS[OrderStatus(order.status)]
-        next_deadline = deadline + delay if delay is not None else None
-        record_status(session, order, status, deadline, next_deadline)
+        advance_order(session, order, now)
     return len(orders)
+
+
+def advance_batch(engine: Engine) -> int:
+    with Session(engine) as session, session.begin():
+        return advance_due_orders(session, datetime.now(timezone.utc))
 
 
 def main() -> None:
@@ -51,8 +43,7 @@ def main() -> None:
     try:
         while True:
             try:
-                with Session(engine) as session, session.begin():
-                    count = advance_due_orders(session, datetime.now(timezone.utc))
+                count = advance_batch(engine)
             except (OperationalError, ProgrammingError) as error:
                 if isinstance(error, ProgrammingError):
                     if getattr(error.orig, "sqlstate", None) != "42P01":

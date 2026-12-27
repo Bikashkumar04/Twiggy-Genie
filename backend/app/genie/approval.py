@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from backend.app.commerce.checkout import OrderPreview
+from backend.app.genie.discovery import apply_user_constraints
 from backend.app.genie.graph import ToolEvent
 from backend.app.genie.mcp_client import GenieMcp
 
@@ -38,8 +39,10 @@ def quote_message(pending: PendingApproval) -> str:
     return f"Your total is {amount}, including delivery.{arrival} Would you like me to place this order?"
 
 
-async def create_preview(client: GenieMcp) -> tuple[PendingApproval | None, ToolEvent]:
-    result = await client.call_tool("preview_order", {})
+async def create_preview(client: GenieMcp, previous: dict) -> tuple[PendingApproval | None, ToolEvent]:
+    constraints: dict = {}
+    apply_user_constraints("preview_order", constraints, "", previous=previous)
+    result = await client.call_tool("preview_order", {"constraints": constraints} if constraints else {})
     event = ToolEvent(name="preview_order", ok=not result.isError)
     if result.isError:
         return None, event

@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Identity, Index, String, Text, func
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -107,6 +107,7 @@ class Cart(Base):
     )
     version: Mapped[int] = mapped_column(BigInteger, default=0)
     budget_limit_paise: Mapped[int | None]
+    dietary_order: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
 
 
 class CartItem(Base):
@@ -179,12 +180,31 @@ class OrderStatusEvent(Base):
     )
     status: Mapped[str] = mapped_column(String(20), primary_key=True)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str | None] = mapped_column(String(250))
 
 
 class Conversation(Base):
     __tablename__ = "conversations"
+    __table_args__ = (Index("ix_conversations_owner_updated", "user_id", "updated_at"),)
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("user_profiles.user_id", ondelete="CASCADE"))
     turns: Mapped[list[list[dict]]] = mapped_column(JSONB, default=list)
     pending_approval: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    title: Mapped[str] = mapped_column(String(100), default="New chat", server_default="New chat")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    memory: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+
+
+class ConversationMessage(Base):
+    __tablename__ = "conversation_messages"
+    __table_args__ = (Index("ix_conversation_messages_thread_sequence", "conversation_id", "sequence"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    conversation_id: Mapped[UUID] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    sequence: Mapped[int] = mapped_column(BigInteger, Identity(), unique=True)
+    role: Mapped[str] = mapped_column(String(12))
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    data: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")

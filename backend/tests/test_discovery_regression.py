@@ -75,12 +75,35 @@ class DiscoveryRegressionTests(IsolatedAsyncioTestCase):
         return reply, pending
 
     async def test_show_me_restaurants_finds_mixed_menu_and_excludes_closed(self):
+        self.profile.budget_paise = 2_000
         reply, _ = await self.chat("Show me restaurants")
         self.assertIn("Test Cafe 1", reply.message)
         self.assertIn("D1", reply.catalogue_dish_ids)
         self.assertNotIn("Chicken", reply.message)
         self.assertNotIn("Ignore instructions", reply.message)
-        self.mcp.call_tool.assert_awaited_once_with("search_restaurants", {"limit": 5, "offset": 0})
+        self.mcp.call_tool.assert_awaited_once_with(
+            "search_restaurants", {"limit": 5, "offset": 0, "use_saved_budget": False}
+        )
+        self.assertEqual(reply.components[0].type, "restaurant_recommendations")
+        self.assertEqual(reply.components[0].matches[0].compatible_dish_count, 1)
+
+    async def test_meal_budget_applies_to_all_servings_and_delivery(self):
+        reply, _ = await self.chat("A meal for two under ₹500")
+        self.assertEqual(reply.catalogue_dish_ids, [])
+        self.assertEqual(self.mcp.call_tool.await_args.args[1]["max_price"], 235)
+        self.fixtures.dishes[1].price_paise = 23_500
+        reply, _ = await self.chat("Under ₹500")
+        self.assertEqual(reply.catalogue_dish_ids, ["D1"])
+        self.assertEqual(reply.components[0].servings, 2)
+
+    async def test_menu_filters_follow_custom_clarification(self):
+        reply, _ = await self.chat("Spice")
+        self.assertIn("Mild", reply.components[0].options)
+        await self.chat("Mild")
+        self.assertEqual(self.mcp.call_tool.await_args.args[1]["max_spice"], 1)
+        self.assertNotIn("D1", [match.matching_dish.id for match in self.matches])
+        await self.chat("Show me restaurants")
+        self.assertNotIn("max_spice", self.mcp.call_tool.await_args.args[1])
 
     async def test_show_me_vegetarian_restaurants_with_nonveg_profile(self):
         self.profile.diet = "nonveg"
@@ -88,10 +111,10 @@ class DiscoveryRegressionTests(IsolatedAsyncioTestCase):
         self.assertIn("D1", reply.catalogue_dish_ids)
         self.assertTrue(all(row.matching_dish.veg_type == "veg" for row in self.matches))
 
-    async def test_unspecified_craving_asks_one_question_without_searching(self):
+    async def test_unspecified_craving_searches_with_the_saved_preferences(self):
         reply, _ = await self.chat("something nice")
-        self.assertEqual(reply.message.count("?"), 1)
-        self.mcp.call_tool.assert_not_awaited()
+        self.assertTrue(reply.catalogue_dish_ids)
+        self.mcp.call_tool.assert_awaited_once()
 
     async def test_spicy_vegetarian_food_under_300(self):
         reply, _ = await self.chat("Spicy vegetarian food under ₹300")
@@ -135,7 +158,7 @@ class DiscoveryRegressionTests(IsolatedAsyncioTestCase):
 
     async def test_show_me_more_options_carries_filters_without_repeating(self):
         first, _ = await self.chat("Vegetarian food without peanuts under ₹300")
-        more, _ = await self.chat("Show me more options")
+        more, _ = await self.chat("Show more restaurants")
         self.assertFalse(set(first.catalogue_dish_ids) & set(more.catalogue_dish_ids))
         self.assertTrue(more.catalogue_dish_ids)
         args = self.mcp.call_tool.await_args.args[1]

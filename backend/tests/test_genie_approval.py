@@ -64,3 +64,23 @@ class GenieApprovalTests(IsolatedAsyncioTestCase):
             "confirmation_id": str(self.pending.preview.confirmation_id),
             "challenge_id": str(self.pending.challenge_id),
         })
+
+    async def test_preview_rechecks_budget_and_allergens_added_after_cart_selection(self) -> None:
+        self.conversation.pending_approval = None
+        self.conversation.turns = [[{"role": "user", "content": "A meal under ₹500 without peanuts"}]]
+        self.mcp.call_tool.return_value = CallToolResult(content=[], isError=True)
+        _, waiting = await self.turn("Preview order")
+        self.assertIsNone(waiting)
+        self.mcp.call_tool.assert_awaited_once_with(
+            "preview_order", {"constraints": {"max_total": 500, "exclude_allergens": ["peanut"]}},
+        )
+
+    async def test_chat_cancellation_clears_checkout_before_a_generic_yes(self) -> None:
+        self.conversation.pending_approval = self.pending.model_copy(update={"challenge_id": None}).model_dump(mode="json")
+        self.mcp.call_tool.return_value = CallToolResult(content=[], structuredContent={"orders": [], "next_offset": None})
+        _, waiting = await self.turn("Cancel my order")
+        self.assertIsNone(waiting)
+        self.conversation.pending_approval = None
+        await self.turn("Yes")
+        self.mcp.call_tool.assert_awaited_once_with("list_orders", {"status": "active", "limit": 20})
+        self.assertIsNone(self.reply.order_id)

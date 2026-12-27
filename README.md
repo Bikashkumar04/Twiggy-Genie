@@ -74,7 +74,7 @@ The example settings use host port `5433` for Docker PostgreSQL. Local PostgreSQ
 
 Apply the migrations before signing in. Open http://127.0.0.1:8000/docs to call the identity routes.
 
-- `POST /api/auth/signup` takes an `email`, `password`, and `profile`. The profile contains `address`, `city`, `diet`, `allergens`, and `budget` in whole rupees. Address coordinates are optional and must be supplied as a pair.
+- `POST /api/auth/signup` takes an `email`, `password`, and optional `profile`. The UI asks for the delivery address after account creation. The profile contains `address`, `city`, `diet`, `allergens`, and `budget` in whole rupees. Address coordinates are optional and must be supplied as a pair.
 - `POST /api/auth/login` takes an `email` and `password`. Both auth routes return a bearer token valid for one hour.
 - `GET /api/profile` reads the signed-in user's profile.
 - `PUT /api/profile` replaces it using the same fields as signup.
@@ -117,11 +117,15 @@ Search uses one matching dish per open restaurant. Menu responses include the re
 
 Prices in responses use `price_paise` and describe the dish before any order fees.
 
-Both endpoints apply the signed-in user's city, diet, allergens, and default budget. A filter can narrow those preferences.
+Both endpoints apply the signed-in user's city, diet, allergens, and default budget. `use_saved_budget=false` enables browsing across price ranges. An explicit `max_price` still limits the price per dish.
+
+Genie restaurant cards include the count and starting price of matching dishes, plus distance when address coordinates are available. `GET /api/genie/restaurants/{restaurant_id}/menu` and `POST /api/genie/cart/items` use authenticated MCP tools and accept a conversation ID to apply its constraints. Broad restaurant discovery can show compatible restaurants at any price. The cart applies the active meal budget or the saved default and includes the delivery charge. The current pricing model has no separate tax line.
 
 When a user's allergen falls outside the catalogue's supported labels, the search returns no matches.
 
-The ETA is prep time plus estimated travel at 25 km/h over straight-line distance with a five-minute pickup buffer. Travel uses supplied address coordinates or the median of the city's restaurant coordinates.
+The ETA is preparation plus straight-line travel and a pickup buffer. For a cart from one restaurant, preparation is the longest dish prep time, assuming the kitchen prepares dishes in parallel. Travel uses Haversine distance from confirmed coordinates or the city median when coordinates are unavailable. Set `DELIVERY_SPEED_KPH` (default 25) and `DELIVERY_PICKUP_MINUTES` (default 5) to change the assumptions. Active order cards show the simulator's remaining time alongside the original quote ETA.
+
+Set `GEOCODER_BASE_URL` to an authorized private Nominatim-compatible service to enable GPS address lookup and optional manual address geocoding. The authenticated endpoints call its `/reverse` and `/search` paths. Browser GPS needs HTTPS or localhost and user permission. Manual delivery addresses work without a geocoder.
 
 ## Run unit tests
 
@@ -145,17 +149,19 @@ Use the same bearer token and cart for each call.
 
 1. Call `POST /api/orders/preview` to see the full quote and get a `confirmation_id` valid for five minutes. An edit to the cart requires a new preview.
 2. After approving the quote, send `{"confirmation_id":"<id>"}` to `POST /api/orders`. For totals above ₹2,000, the first call returns `additional_confirmation_required` and a `challenge_id`. After approving a second time, send both IDs to the same endpoint. A successful order clears the cart.
-3. Use `GET /api/orders/{order_id}` to see the order and status history. Use `POST /api/orders/{order_id}/cancel` while the status is `PLACED` or `ACCEPTED`.
+3. Use `GET /api/orders/{order_id}` to see the order snapshot and full status history. Use `GET /api/orders?status=all&limit=20&offset=0` to list your orders newest first. History supports `active`, `delivered`, and `cancelled` filters.
+4. The web app polls `POST /api/orders/track` with an `order_ids` array while tracked orders are active. It stops polling each order after delivery or cancellation.
+5. While an order is `PLACED` or `ACCEPTED`, send `{"confirmed":true,"reason":"Optional reason"}` to `POST /api/orders/{order_id}/cancel`. Use `POST /api/orders/{order_id}/reorder` with `{}` to add eligible items from an ended order at current prices. Reorder returns the items added or skipped and the old and current unit prices.
 
 ### Run the order simulator
 
-Apply migrations, then start the simulator from the repository root in a second terminal.
+Apply migrations, then start FastAPI. It runs the simulator by default. Set `ORDER_SIMULATOR_IN_API=false` if you run the separate worker.
 
 ```powershell
 .\.venv\Scripts\python.exe -m backend.app.simulator.worker
 ```
 
-The simulator advances `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` in about 51 seconds using compressed demo timings. The quoted ETA still uses the catalogue's prep and travel estimates. Deadlines are saved in PostgreSQL so the simulator resumes after a restart. Add `--once` to process one batch and exit.
+The simulator advances `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` in about 51 seconds using the existing demo timings. The quoted ETA still uses the catalogue's prep and travel estimates. Deadlines and status timestamps are saved in PostgreSQL, and overdue stages catch up on restart. Add `--once` to the separate worker to process one batch and exit.
 
 ## Connect an MCP client
 
@@ -177,7 +183,9 @@ npx --yes @modelcontextprotocol/inspector@2.13.0 --cli $mcpUrl --transport http 
 | `preview_order` | No arguments. Returns `cart`, `confirmation_id`, `expires_at`, and `additional_confirmation_required`. |
 | `place_order` | `confirmation_id` and, when required, `challenge_id`. Returns `status: "PLACED"` and an `order_id`, or `status: "additional_confirmation_required"` and a `challenge_id`. Obtain the user's additional approval before submitting that challenge. |
 | `track_order` | `order_id`. Returns the order lines, status, and history. |
-| `cancel_order` | `order_id`. Returns the updated order and history. |
+| `cancel_order` | `order_id` and optional `reason`. Returns the updated order and history. |
+| `list_orders` | Optional `status`, `limit`, and `offset`. Returns the signed-in user's order history. |
+| `reorder_items` | `order_id` and optional cart `constraints`. Returns the updated cart and a report of prices and eligibility. |
 
 Tool prices and totals use paise. Inputs such as `max_price` and `max_total` use whole rupees. Commerce failures are MCP tool errors with a code and message, such as `budget_exceeded` or `confirmation_stale`. Missing and invalid bearer credentials return HTTP 401.
 
@@ -199,7 +207,40 @@ Open the URL printed by Vite. Create an account, set delivery preferences, and t
 
 Vite proxies `/api` to `http://127.0.0.1:8000` in development. Set `TWIGGY_DEV_API_URL` to override the proxy target. Build the frontend with `npm run build`. In production, serve the web app and proxy `/api` to FastAPI on the same origin.
 
+### Conversation history
+
+Apply migration `0010` with `python -m alembic upgrade head`. It adds transcript storage and backfills the user and assistant messages that the previous implementation still retained. Legacy timestamps reflect the migration time. New messages keep their original timestamps and interactive cards.
+
+Open **Chats** to create, search, rename, delete, and reopen conversations. **Select dish** stores a verified reference for follow-up questions. Each conversation supplies LangGraph with bounded recent context, saved constraints, and relevant history snippets when requested. The cart and orders belong to the account.
+
+- `GET /api/genie/conversations?q=&offset=0&limit=30` lists or searches owned conversations.
+- `GET /api/genie/conversations/{id}` restores the latest messages, selection, and any valid approval. Use the returned `before` cursor to load older messages.
+- `PATCH /api/genie/conversations/{id}` takes `{"title":"Dinner plans"}`. `DELETE` on the same path removes the conversation and transcript.
+- `PUT /api/genie/conversations/{id}/selection` validates a `restaurant_id`, `dish_id`, and `quantity` against the current menu.
+
+Run `node frontend/tests/conversation-smoke.mjs` with a local Chromium debugger to check the sidebar and browser restoration. Run `python -m backend.tests.conversation_recovery_smoke` to check PostgreSQL persistence across backend restarts.
+
+With Groq configured, run `python -m backend.tests.conversation_live_smoke` for English, Hinglish, delivery estimates, and selected-dish follow-ups. Run `python -m evals.run_intents --limit 25` for the supplied intent benchmark.
+
+Genie applies a LangGraph intent and scope check before handling chat requests. Greetings, application help, and out-of-scope redirects use no MCP tools. Mixed requests use the exact food-related excerpts and run read-only. The existing checkout button validates its confirmation ID and approval stage independently. If the language service cannot classify a chat message, the turn stops before tools run. Direct menu, cart, and order controls retain their existing validation.
+
+Run `python -m backend.tests.genie_scope_live_smoke --api http://127.0.0.1:8000` to verify the scope gate with Groq and the seeded catalogue.
+
+The browser smoke test uses Node 22 or newer and a local Chromium browser with remote debugging enabled on port 9222. With the backend and frontend running, set `TWIGGY_TEST_URL` to the frontend URL and run `node frontend/tests/menu-smoke.mjs` from the repository root. It creates test accounts and carts and exercises location, menu selection, and checkout preview. `TWIGGY_CHROME_URL` overrides the browser debugging URL.
+
+Run `node frontend/tests/orders-smoke.mjs` with the simulator running to verify checkout, tracking through delivery, history after refresh and sign-in, cancellation, and reorder. Run `python -m backend.tests.order_recovery_smoke` against local seeded PostgreSQL with other simulators stopped to verify restart recovery and price changes. Both tests create fixture orders.
+
 `POST /api/genie/chat` returns a complete reply, conversation ID, tool trace, and token usage. The web app uses `POST /api/genie/chat/stream` for live tool activity, cart updates, and discovery replies. Keep proxy buffering disabled for this event-stream route.
+
+### Temporary dietary orders
+
+Genie starts each chat with the saved profile diet. If a request conflicts with that diet, Genie asks who the order is for. Explicit guest requests can search immediately. Once confirmed, the temporary diet is stored in that conversation and applies to its recommendations, menus, cart, and checkout. Use **Use my saved preferences** to exit the temporary mode.
+
+Saved allergens and delivery details still apply, along with any applicable budget and delivery limits. For a two-recipient request, Genie splits the combined budget equally, including delivery for each group. Choose from one group and finish that checkout before ordering from the other.
+
+Migration `0011` adds a nullable dietary authorization field to carts. Apply it with `python -m alembic upgrade head` before running the updated API and MCP server. Use the same application authentication configuration for both deployments.
+
+Run the dietary integration smoke test with `python -m backend.tests.dietary_order_smoke` against a migrated local PostgreSQL catalogue. The default run supplies controlled classifier responses. Pass `--live` to use the configured Groq service.
 
 ## Discover restaurants
 
