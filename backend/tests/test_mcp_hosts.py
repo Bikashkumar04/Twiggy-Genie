@@ -38,13 +38,16 @@ class MCPHostTests(TestCase):
                 },
             }
             for host in (
-                "127.0.0.1:8000", "localhost:8000", "[::1]:8000", "twiggy.example.com", "twiggy.onrender.com"
+                "127.0.0.1:10000", "localhost:10000", "[::1]:10000", "twiggy.example.com", "twiggy.onrender.com"
             ):
                 with self.subTest(host=host):
                     response = client.post("/mcp", json=initialize, headers=headers | {"Host": host})
                     self.assertEqual(response.status_code, 200)
                     self.assertIn("serverInfo", response.json()["result"])
 
+            self.assertEqual(client.post("/mcp", json=initialize, headers=headers | {
+                "Host": "twiggy.onrender.com", "Origin": "https://twiggy.onrender.com",
+            }).status_code, 200)
             self.assertEqual(client.post(
                 "/mcp", json=initialize, headers=headers | {"Host": "unknown.example.com"}
             ).status_code, 421)

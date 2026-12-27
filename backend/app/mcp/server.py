@@ -43,15 +43,17 @@ class PlaceOrderResult(BaseModel):
 
 def create_mcp_server(settings: Settings) -> FastMCP:
     configured_hosts = [host.strip() for host in settings.mcp_allowed_hosts.split(",") if host.strip()]
+    configured_origins = [origin.strip() for origin in settings.mcp_allowed_origins.split(",") if origin.strip()]
     if settings.render_external_hostname:
         configured_hosts.append(settings.render_external_hostname)
+        configured_origins.append(f"https://{settings.render_external_hostname}")
     server = FastMCP(
         "Twiggy Commerce",
         stateless_http=True,
         json_response=True,
         transport_security=TransportSecuritySettings(
             allowed_hosts=list(dict.fromkeys((*LOOPBACK_HOSTS, *configured_hosts))),
-            allowed_origins=[origin.strip() for origin in settings.mcp_allowed_origins.split(",") if origin.strip()],
+            allowed_origins=list(dict.fromkeys(configured_origins)),
         ),
     )
 

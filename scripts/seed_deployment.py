@@ -1,45 +1,47 @@
-"""Migrate PostgreSQL and seed the verified challenge catalogue."""
+"""Apply migrations and ensure the bundled catalogue is present before serving traffic."""
 
-from hashlib import sha256
-from io import BytesIO
-from pathlib import Path, PurePosixPath
-from tempfile import TemporaryDirectory
-from urllib.request import urlopen
-from zipfile import ZipFile
+from time import sleep
 
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from backend.app.config import Settings
-from scripts.import_catalogue import import_catalogue
+from backend.app.db import create_database_engine
+from backend.app.models import Dish, Restaurant
+from scripts.import_catalogue import DEFAULT_DATASET, load_catalogue, upsert_rows
 
-DATASET_URL = "https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip"
-DATASET_SHA256 = "c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f"
-MAX_ARCHIVE_BYTES = 10 * 1024 * 1024
-
-
-def download_catalogue(directory: Path) -> None:
-    with urlopen(DATASET_URL, timeout=30) as response:
-        archive = response.read(MAX_ARCHIVE_BYTES + 1)
-    if len(archive) > MAX_ARCHIVE_BYTES or sha256(archive).hexdigest() != DATASET_SHA256:
-        raise ValueError("The challenge archive differs from the verified v1 release")
-
-    with ZipFile(BytesIO(archive)) as zipped:
-        for name in ("restaurants.json", "dishes.json"):
-            candidates = [member for member in zipped.infolist() if PurePosixPath(member.filename).name == name]
-            if len(candidates) != 1 or candidates[0].file_size > MAX_ARCHIVE_BYTES:
-                raise ValueError(f"Challenge archive must contain exactly one valid {name}")
-            (directory / name).write_bytes(zipped.read(candidates[0]))
+CATALOGUE_COUNTS = (120, 3000)
+STARTUP_LOCK = 0x545749474759
 
 
 def main() -> None:
-    settings = Settings()
-    with TemporaryDirectory() as directory:
-        dataset = Path(directory)
-        download_catalogue(dataset)
-        command.upgrade(Config("alembic.ini"), "head")
-        restaurants, dishes = import_catalogue(dataset, settings)
-    print(f"Seeded {restaurants} restaurants and {dishes} dishes.")
+    restaurants, dishes = load_catalogue(DEFAULT_DATASET)
+    if (len(restaurants), len(dishes)) != CATALOGUE_COUNTS:
+        raise SystemExit("Expected 120 restaurants and 3000 dishes in the bundled catalogue.")
+
+    engine = create_database_engine(Settings())
+    try:
+        for delay in (1, 2, 4, None):
+            try:
+                with engine.begin() as connection:
+                    # Serialize startup initialization across overlapping container deploys.
+                    connection.execute(text("SELECT pg_advisory_xact_lock(:lock)"), {"lock": STARTUP_LOCK})
+                    config = Config("alembic.ini")
+                    config.attributes["connection"] = connection
+                    command.upgrade(config, "head")
+                    upsert_rows(connection, Restaurant.__table__, restaurants, preserve_existing=True)
+                    upsert_rows(connection, Dish.__table__, dishes, preserve_existing=True)
+                break
+            except OperationalError:
+                if delay is None:
+                    raise SystemExit("Could not initialize PostgreSQL. Check DATABASE_URL and database availability.") from None
+                print("PostgreSQL is temporarily unavailable. Retrying startup initialization.", flush=True)
+                sleep(delay)
+    finally:
+        engine.dispose()
+    print(f"Catalogue ready with {len(restaurants)} restaurants and {len(dishes)} dishes.")
 
 
 if __name__ == "__main__":

@@ -64,8 +64,11 @@ def read_rows(path: Path, row_type: type[CatalogueRow]) -> list[CatalogueRow]:
     return sorted(rows, key=lambda row: row.id)
 
 
-def upsert_rows(connection: Connection, table: Table, records: list[dict]) -> None:
+def upsert_rows(connection: Connection, table: Table, records: list[dict], *, preserve_existing: bool = False) -> None:
     statement = insert(table)
+    if preserve_existing:
+        connection.execute(statement.on_conflict_do_nothing(index_elements=[table.c.id]), records)
+        return
     update_values = {
         column.name: statement.excluded[column.name]
         for column in table.columns
@@ -77,7 +80,7 @@ def upsert_rows(connection: Connection, table: Table, records: list[dict]) -> No
     connection.execute(statement, records)
 
 
-def import_catalogue(dataset: Path, settings: Settings) -> tuple[int, int]:
+def load_catalogue(dataset: Path) -> tuple[list[dict], list[dict]]:
     restaurants = read_rows(dataset / "restaurants.json", RestaurantRow)
     dishes = read_rows(dataset / "dishes.json", DishRow)
 
@@ -90,12 +93,16 @@ def import_catalogue(dataset: Path, settings: Settings) -> tuple[int, int]:
         record["price_paise"] = int(dish.price * 100)
         dish_records.append(record)
 
+    return [restaurant.model_dump() for restaurant in restaurants], dish_records
+
+
+def import_catalogue(dataset: Path, settings: Settings) -> tuple[int, int]:
+    restaurants, dishes = load_catalogue(dataset)
     engine = create_database_engine(settings)
     try:
         with engine.begin() as connection:
-            restaurant_records = [restaurant.model_dump() for restaurant in restaurants]
-            upsert_rows(connection, Restaurant.__table__, restaurant_records)
-            upsert_rows(connection, Dish.__table__, dish_records)
+            upsert_rows(connection, Restaurant.__table__, restaurants)
+            upsert_rows(connection, Dish.__table__, dishes)
     finally:
         engine.dispose()
 

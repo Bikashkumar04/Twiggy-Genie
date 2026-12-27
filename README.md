@@ -279,10 +279,14 @@ The baseline searched with a ₹300 dish limit and selected a ₹272 dish. The c
 
 ## Deploy the web app, API, and simulator
 
-The root `Dockerfile` builds React and bundles it with FastAPI. The same host serves the web app, `/api`, and `/mcp`. The same image runs the simulator with `python -m backend.app.simulator.worker`. Use an existing private PostgreSQL database through `DATABASE_URL` or the local `POSTGRES_*` variables.
+The root `Dockerfile` builds React and bundles it with FastAPI. One Render web service serves the web app, `/api`, and authenticated Streamable HTTP MCP at `/mcp`. The order simulator runs inside FastAPI. PostgreSQL on Neon stores accounts, conversations, carts, orders, and the catalogue.
 
-The [Render Blueprint](render.yaml) provisions a Docker web service, a background worker, and private PostgreSQL in Singapore. It uses paid compute plans. In Render, create a Blueprint from the repository and supply `GROQ_API_KEY` in the web service's environment. Render generates `AUTH_SECRET`, shares the internal database connection with both services, and adds its assigned hostname to the MCP allowlist. Add a custom domain to `MCP_ALLOWED_HOSTS` if you use one. [Render Blueprint reference](https://render.com/docs/blueprint-spec)
+1. Push the repository branch containing the [Render Blueprint](render.yaml) and the two tracked catalogue JSON files.
+2. In the Render Dashboard, choose **New → Blueprint**, connect the repository, and select that branch. Leave the Blueprint path as `render.yaml`. The plan creates one **Free** Docker web service in Singapore. [Render Blueprint guide](https://render.com/docs/infrastructure-as-code)
+3. Set `DATABASE_URL` to your direct Neon PostgreSQL connection string, including its TLS parameters. Set `GROQ_API_KEY` to your Groq key. Enter both values in Render. Render generates `AUTH_SECRET`.
+4. Deploy. The container uses Render's `PORT` for both the HTTP listener and Genie's internal MCP connection. Before serving traffic it applies Alembic migrations and inserts any missing entries from the bundled catalogue of 120 restaurants and 3,000 dishes. Later restarts preserve existing rows.
+5. Open the assigned HTTPS URL and check that `/health` returns `{"status":"ok"}`. Sign up, ask Genie for a meal, and place a simulated order. For an external MCP client, use the hosted `/mcp` URL and a Twiggy bearer token. Add a custom hostname to `MCP_ALLOWED_HOSTS` if you use one, and its HTTPS origin to `MCP_ALLOWED_ORIGINS` if a browser client needs it.
 
-Before the web service starts, `python -m scripts.seed_deployment` downloads the supplied v1 archive, verifies its checksum, applies migrations, and imports the restaurants and dishes. The simulator waits for the order schema during the initial rollout.
+Render Free services sleep after 15 minutes without inbound traffic. The simulator resumes on wake-up and applies overdue order transitions using timestamps stored in Neon. [Render Free limits](https://render.com/docs/free)
 
-After deployment, verify `/health`, sign up and place a test order in the hosted UI, and watch the status advance. Use the deployed base URL for the [MCP Inspector steps](#connect-an-mcp-client) and the evaluation runner.
+To test the deployment locally, build the image with `docker build -t twiggy-genie:render-free-local .`, make the `postgres:16` image available, then run `python -m backend.tests.render_free_smoke`. The smoke test creates a disposable local database.

@@ -6,4 +6,6 @@
 **/__pycache__
 frontend/node_modules
 frontend/dist
-twiggy_genie_v1
+twiggy_genie_v1/*
+!twiggy_genie_v1/restaurants.json
+!twiggy_genie_v1/dishes.json

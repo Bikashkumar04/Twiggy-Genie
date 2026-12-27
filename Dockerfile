@@ -13,7 +13,8 @@ RUN pip install --no-cache-dir -r backend/requirements.txt && useradd --create-h
 COPY backend/ ./backend/
 COPY scripts/ ./scripts/
 COPY alembic.ini ./
+COPY twiggy_genie_v1/restaurants.json twiggy_genie_v1/dishes.json ./twiggy_genie_v1/
 COPY --from=web-build /build/dist ./frontend/dist
 USER twiggy
 EXPOSE 8000
-CMD ["sh", "-c", "exec python -m uvicorn backend.app.main:app --host 0.0.0.0 --port \"${PORT:-8000}\""]
+CMD ["sh", "scripts/start_web.sh"]
